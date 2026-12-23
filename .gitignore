@@ -1,0 +1,20 @@
+# Python virtual environment & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Runtime data, uploads, rendered videos & browser profiles
+data/
+
+# Auto-generated FFmpeg shim & auto-downloaded models
+bin/
+models/*.task
+models/*.tflite
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

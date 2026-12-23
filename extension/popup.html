@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>GAZE 3D Extension</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup">
+    <header class="header">
+      <div class="title-row">
+        <span class="logo">GAZE<span class="gold">3D</span></span>
+        <label class="master-switch">
+          <input type="checkbox" id="enabled" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div id="statusBar" class="status-bar">Scanning page for videos…</div>
+    </header>
+
+    <section class="controls">
+      <div class="ctrl">
+        <div class="ctrl-head">
+          <span>Max People to Track</span>
+          <strong id="valMaxFaces">6</strong>
+        </div>
+        <input type="range" id="maxFaces" min="1" max="10" step="1" value="6" />
+      </div>
+
+      <div class="ctrl">
+        <div class="ctrl-head">
+          <span>Gaze Smoothing</span>
+          <strong id="valSmoothing">35%</strong>
+        </div>
+        <input type="range" id="smoothing" min="0" max="0.85" step="0.05" value="0.35" />
+      </div>
+
+      <div class="ctrl">
+        <div class="ctrl-head">
+          <span>Eye Sensitivity</span>
+          <strong id="valSensitivity">1.6×</strong>
+        </div>
+        <input type="range" id="eyeSensitivity" min="0.6" max="3.0" step="0.1" value="1.6" />
+      </div>
+
+      <div class="ctrl">
+        <div class="ctrl-head">
+          <span>Beam Glow</span>
+          <strong id="valGlow">0.9×</strong>
+        </div>
+        <input type="range" id="glowIntensity" min="0.3" max="1.8" step="0.1" value="0.9" />
+      </div>
+
+      <div class="divider"></div>
+
+      <label class="toggle">
+        <span>Track All Detected People</span>
+        <input type="checkbox" id="showAllFaces" checked />
+        <span class="sw"></span>
+      </label>
+      <label class="toggle">
+        <span>3D Perspective Ring</span>
+        <input type="checkbox" id="showDepthRings" checked />
+        <span class="sw"></span>
+      </label>
+      <label class="toggle">
+        <span>Target Lock-On Reticle</span>
+        <input type="checkbox" id="showReticle" checked />
+        <span class="sw"></span>
+      </label>
+      <label class="toggle">
+        <span>Telemetry HUD</span>
+        <input type="checkbox" id="showHud" checked />
+        <span class="sw"></span>
+      </label>
+      <label class="toggle">
+        <span>Zoomed Eye Inset</span>
+        <input type="checkbox" id="showEyeInset" />
+        <span class="sw"></span>
+      </label>
+    </section>
+
+    <footer class="footer">
+      Works on YouTube, Shorts, X, Instagram, Twitch &amp; any HTML5 video.
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

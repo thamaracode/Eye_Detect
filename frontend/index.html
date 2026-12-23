@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GAZE 3D — Eye Line-of-Sight Video Analyzer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-grid"></div>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M2 12C4.5 7 8 4.5 12 4.5C16 4.5 19.5 7 22 12C19.5 17 16 19.5 12 19.5C8 19.5 4.5 17 2 12Z" stroke="currentColor" stroke-width="1.8"/>
+            <circle cx="12" cy="12" r="3.2" fill="currentColor"/>
+            <path d="M12 12L21 7" stroke="#f5c14f" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1>GAZE<span class="accent">3D</span></h1>
+          <p class="subtitle">Watch any uploaded video or YouTube video with live 3D eye-gaze projection</p>
+        </div>
+      </div>
+      <div class="legend-pills">
+        <span class="pill pill-gold"><i class="dot gold"></i> Target Lock-On</span>
+        <span class="pill pill-cyan"><i class="dot cyan"></i> Open-Space Scan</span>
+        <span class="pill pill-green"><i class="dot green"></i> Camera Lock</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Left / Main Stage -->
+      <section class="stage-panel">
+        <!-- Source Mode Switcher -->
+        <div class="mode-tabs mode-tabs-3">
+          <button type="button" id="tabWebcam" class="mode-tab">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="11" r="4" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M5 19C6.8 16.8 9.2 15.8 12 15.8C14.8 15.8 17.2 16.8 19 19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <rect x="2" y="3" width="20" height="18" rx="4" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+            Live Webcam + Calibration
+          </button>
+          <button type="button" id="tabUpload" class="mode-tab active">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+              <path d="M12 15V4M12 4L7.5 8.5M12 4L16.5 8.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 16V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            Local Video (GPU)
+          </button>
+          <button type="button" id="tabYoutube" class="mode-tab">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="5" width="20" height="14" rx="4" stroke="currentColor" stroke-width="1.8"/>
+              <polygon points="10,9 16,12 10,15" fill="currentColor"/>
+            </svg>
+            YouTube Video
+          </button>
+        </div>
+
+        <!-- Live Webcam + Planar Calibration + Heatmap + Export Panel -->
+        <div id="webcamPanel" class="media-card hidden">
+          <div class="media-header">
+            <div class="file-meta">
+              <span class="badge-mono badge-live">● WEBCAM GPU</span>
+              <span id="calBadge" class="cal-badge mono">Uncalibrated</span>
+            </div>
+            <div class="header-actions">
+              <button type="button" id="startWebcamBtn" class="btn btn-primary btn-sm">Start Webcam</button>
+              <button type="button" id="calibrateBtn" class="btn btn-amber btn-sm" disabled>5-Point Calibrate</button>
+              <button type="button" id="clearHeatmapBtn" class="btn btn-ghost btn-sm" disabled>Clear Heatmap</button>
+            </div>
+          </div>
+
+          <div class="video-frame video-overlay-wrap webcam-wrap">
+            <video id="webcamVideo" autoplay muted playsinline></video>
+            <canvas id="webcamCanvas" class="live-canvas"></canvas>
+            <div id="calibrationOverlay" class="cal-overlay hidden">
+              <div class="cal-prompt mono" id="calPrompt">Look directly at the glowing target dot and click it (1 / 5)</div>
+              <button type="button" id="calDot" class="cal-dot" title="Click while looking at this dot"></button>
+            </div>
+          </div>
+
+          <div class="action-bar action-bar-split">
+            <span id="webcamStatusText" class="mono gpu-status">Click Start Webcam to launch live GPU eye + object tracking</span>
+            <div class="header-actions">
+              <button type="button" id="exportLiveJsonBtn" class="btn btn-ghost btn-sm" disabled>Export JSON</button>
+              <button type="button" id="exportLiveCsvBtn" class="btn btn-ghost btn-sm" disabled>Export CSV</button>
+            </div>
+          </div>
+          <p class="live-note">
+            Planar 5-point calibration corrects screen-plane yaw/pitch bias &amp; scale. Object detection (80 COCO classes) locks onto laptops, phones, cups, TVs &amp; more.
+          </p>
+        </div>
+
+        <!-- YouTube Input & Watch Panel -->
+        <div id="youtubePanel" class="media-card hidden">
+          <div class="yt-input-row">
+            <input
+              type="url"
+              id="youtubeUrlInput"
+              class="yt-url-input"
+              placeholder="Paste any YouTube URL (e.g. https://www.youtube.com/watch?v=... or Shorts)"
+            />
+            <button type="button" id="loadYoutubeBtn" class="btn btn-primary">Load Video</button>
+          </div>
+
+          <div id="ytMetaCard" class="yt-meta-card hidden">
+            <img id="ytThumb" class="yt-thumb" alt="YouTube thumbnail" />
+            <div class="yt-meta-info">
+              <h3 id="ytTitle">Video Title</h3>
+              <p id="ytChannel" class="yt-channel"></p>
+              <div class="yt-range-row">
+                <label class="yt-field">
+                  <span>Start At (mm:ss)</span>
+                  <input type="text" id="ytStartTime" value="0:00" class="mini-input mono" />
+                </label>
+                <label class="yt-field">
+                  <span>HQ Clip Length</span>
+                  <select id="ytDuration" class="select-input">
+                    <option value="15">15 seconds</option>
+                    <option value="30" selected>30 seconds (Fast)</option>
+                    <option value="60">60 seconds</option>
+                    <option value="120">2 minutes</option>
+                    <option value="0">Full Video</option>
+                  </select>
+                </label>
+              </div>
+              <div class="yt-actions">
+                <button type="button" id="watchLiveBtn" class="btn btn-primary">
+                  <span class="live-dot"></span>
+                  Watch Live Stream (Instant)
+                </button>
+                <button type="button" id="renderYoutubeBtn" class="btn btn-amber">
+                  Render &amp; Watch with Audio (HQ)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live YouTube 3D Gaze Player -->
+        <div id="liveStreamCard" class="media-card hidden">
+          <div class="media-header">
+            <div class="file-meta">
+              <span class="badge-mono badge-live">● LIVE 3D STREAM</span>
+              <span id="liveVideoTitle" class="file-name">YouTube Live Gaze</span>
+            </div>
+            <div class="header-actions">
+              <div class="jump-group">
+                <input type="text" id="liveJumpTime" class="mini-input mono" placeholder="0:00" value="0:00" />
+                <button type="button" id="liveJumpBtn" class="btn btn-ghost btn-sm">Jump</button>
+              </div>
+              <button type="button" id="stopLiveBtn" class="btn btn-danger btn-sm">Stop Stream</button>
+            </div>
+          </div>
+          <div class="video-frame live-frame">
+            <img id="liveStreamImg" alt="Live 3D Gaze Stream" />
+            <div id="liveLoadingOverlay" class="live-loading">
+              <div class="scanner-ring small"></div>
+              <span class="mono">Connecting to YouTube stream &amp; initializing 3D eye tracker…</span>
+            </div>
+          </div>
+          <p class="live-note">
+            Live mode streams visual 3D eye tracking immediately with zero download wait. For full-FPS playback with original audio &amp; interactive timeline, click <strong>Render &amp; Watch with Audio (HQ)</strong>.
+          </p>
+        </div>
+
+        <!-- Upload Dropzone -->
+        <div id="uploadZone" class="dropzone">
+          <input type="file" id="videoInput" accept=".mp4,.mov,.webm,.avi,.mkv,.m4v,video/*" hidden />
+          <div class="dropzone-inner">
+            <div class="upload-orb">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none">
+                <path d="M12 16V4M12 4L7 9M12 4L17 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M4 16V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <h2>Drop any video here to project 3D gaze rays</h2>
+            <p>Supports MP4, MOV, WebM, AVI, MKV · Single or multi-person scenes · Audio preserved</p>
+            <button type="button" id="browseBtn" class="btn btn-primary">Choose Video File</button>
+          </div>
+        </div>
+
+        <!-- Selected File Preview Card -->
+        <div id="previewCard" class="media-card hidden">
+          <div class="media-header">
+            <div class="file-meta">
+              <span class="badge-mono">INPUT</span>
+              <span id="selectedFileName" class="file-name">video.mp4</span>
+              <span id="selectedFileSize" class="file-size"></span>
+            </div>
+            <button type="button" id="changeFileBtn" class="btn btn-ghost btn-sm">Change Video</button>
+          </div>
+          <div class="video-frame video-overlay-wrap">
+            <video id="previewVideo" controls playsinline></video>
+            <canvas id="liveCanvas" class="live-canvas"></canvas>
+          </div>
+          <div class="action-bar action-bar-split">
+            <span id="gpuStatusText" class="mono gpu-status">Ready · Instant GPU tracking or HQ MP4 export</span>
+            <div class="header-actions">
+              <button type="button" id="liveLocalBtn" class="btn btn-primary btn-lg">
+                ⚡ Play Live (GPU + Audio)
+              </button>
+              <button type="button" id="analyzeBtn" class="btn btn-amber btn-lg">
+                Render &amp; Export MP4
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Processing State -->
+        <div id="processingCard" class="processing-card hidden">
+          <div class="scanner-ring"></div>
+          <h2 id="procTitle">Analyzing Eye Movements Frame-by-Frame…</h2>
+          <p id="procSubtitle" class="mono">Initializing 3D FaceLandmarker…</p>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="progress-meta mono">
+            <span id="progressFrames">Frame 0 / 0</span>
+            <span id="progressPct">0%</span>
+          </div>
+        </div>
+
+        <!-- Output Result Card -->
+        <div id="resultCard" class="media-card hidden">
+          <div class="media-header">
+            <div class="file-meta">
+              <span class="badge-mono badge-gold">3D GAZE OUTPUT</span>
+              <span id="resultFileName" class="file-name">output_gaze3d.mp4</span>
+            </div>
+            <div class="header-actions">
+              <a id="downloadBtn" class="btn btn-amber btn-sm" download>Download MP4</a>
+              <a id="downloadJsonBtn" class="btn btn-ghost btn-sm" download>Export JSON</a>
+              <a id="downloadCsvBtn" class="btn btn-ghost btn-sm" download>Export CSV</a>
+              <button type="button" id="newVideoBtn" class="btn btn-ghost btn-sm">New</button>
+            </div>
+          </div>
+
+          <div class="video-frame">
+            <video id="outputVideo" controls playsinline></video>
+          </div>
+
+          <!-- Interactive Gaze Timeline -->
+          <div class="timeline-section">
+            <div class="section-row">
+              <h3>Interactive Gaze Lock Timeline</h3>
+              <span class="hint mono">Click any bar to jump video · Gold = Person Lock · Cyan = Scan</span>
+            </div>
+            <div id="timelineBar" class="timeline-bar"></div>
+          </div>
+
+          <!-- Metrics Grid -->
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="stat-label">People Tracked</span>
+              <span id="statPeople" class="stat-value mono">—</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Face Tracking Rate</span>
+              <span id="statDetect" class="stat-value mono">—</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Person Lock-On</span>
+              <span id="statLock" class="stat-value mono accent-gold">—</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Render Time</span>
+              <span id="statTime" class="stat-value mono">—</span>
+            </div>
+          </div>
+
+          <!-- Target Breakdown -->
+          <div class="breakdown-section">
+            <h3>Gaze Target Distribution</h3>
+            <div id="zoneBreakdown" class="zone-list"></div>
+          </div>
+        </div>
+
+        <!-- Error Banner -->
+        <div id="errorBanner" class="error-banner hidden">
+          <span id="errorText"></span>
+          <button type="button" id="dismissErrorBtn" class="btn btn-ghost btn-sm">Dismiss</button>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Projection Controls -->
+      <aside class="controls-panel">
+        <div class="panel-title">
+          <span class="mono-tag">CONFIG</span>
+          <h2>3D Projection Settings</h2>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label" for="beamStyle">
+            <span>Gaze Pointer Style</span>
+          </label>
+          <select id="beamStyle" class="select-input">
+            <option value="straight" selected>Direct Straight Line</option>
+            <option value="cone">Volumetric 3D Cone</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label">
+            <span>Max People to Track</span>
+            <strong id="valMaxFaces" class="mono">10</strong>
+          </label>
+          <input type="range" id="maxFaces" min="1" max="12" step="1" value="10" />
+        </div>
+
+        <div class="control-group">
+          <label class="control-label">
+            <span>Gaze Smoothing</span>
+            <strong id="valSmoothing" class="mono">55%</strong>
+          </label>
+          <input type="range" id="smoothing" min="0" max="0.88" step="0.02" value="0.55" />
+        </div>
+
+        <div class="control-group">
+          <label class="control-label">
+            <span>Eye Movement Sensitivity</span>
+            <strong id="valSensitivity" class="mono">1.2×</strong>
+          </label>
+          <input type="range" id="eyeSensitivity" min="0.4" max="1.8" step="0.1" value="1.2" />
+        </div>
+
+        <div class="control-group">
+          <label class="control-label">
+            <span>Beam Glow Intensity</span>
+            <strong id="valGlow" class="mono">0.9×</strong>
+          </label>
+          <input type="range" id="glowIntensity" min="0.4" max="1.8" step="0.1" value="0.9" />
+        </div>
+
+        <div class="control-group">
+          <label class="control-label" for="maxDimension">
+            <span>Max Render Resolution</span>
+          </label>
+          <select id="maxDimension" class="select-input">
+            <option value="720">720p (Fastest)</option>
+            <option value="1080">1080p (Balanced)</option>
+            <option value="1280" selected>1280p (Sharp Default)</option>
+            <option value="1920">1920p (Full HD)</option>
+          </select>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="toggles-list">
+          <label class="toggle-row">
+            <span>Project All Detected People</span>
+            <input type="checkbox" id="showAllFaces" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>Zoomed Eye-Crop Inset</span>
+            <input type="checkbox" id="showEyeInset" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>Top-Left Telemetry HUD</span>
+            <input type="checkbox" id="showHud" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>3D Perspective Depth Rings</span>
+            <input type="checkbox" id="showDepthRings" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>Target Lock-On Reticle</span>
+            <input type="checkbox" id="showReticle" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>Scene Object Detection (COCO)</span>
+            <input type="checkbox" id="enableObjects" checked />
+            <span class="switch"></span>
+          </label>
+          <label class="toggle-row">
+            <span>Live Gaze Heatmap Overlay</span>
+            <input type="checkbox" id="showHeatmap" />
+            <span class="switch"></span>
+          </label>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
