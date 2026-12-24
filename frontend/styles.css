@@ -903,3 +903,225 @@ input[type="range"] {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.2); }
 }
+
+/* Astra 6.3 Clean Sightline Inspector UI */
+.astra-video-wrap {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.astra-speed-pill {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 4;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 18, 24, 0.72);
+  backdrop-filter: blur(8px);
+  color: #f4f7fb;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.astra-speed-pill:hover {
+  background: rgba(25, 32, 44, 0.9);
+}
+
+.astra-tray {
+  margin-top: 14px;
+  background: #f3f4f6;
+  color: #111827;
+  border-radius: 16px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.astra-cards-row {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 760px) {
+  .astra-cards-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.astra-card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 13px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.astra-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.astra-card-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #111827;
+}
+
+.astra-zoom-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #4b5563;
+  background: #f3f4f6;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.astra-eye-viewport {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #11141a;
+}
+
+.astra-eye-viewport canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.astra-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.74rem;
+  color: #4b5563;
+}
+
+.leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.leg-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.leg-dot.blue { background: #2563eb; }
+.leg-dot.orange { background: #ea580c; }
+
+.astra-chart-wrap {
+  width: 100%;
+  height: 118px;
+  cursor: pointer;
+}
+
+.astra-chart-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.astra-transport {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.astra-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.astra-icon-btn {
+  border: none;
+  background: transparent;
+  color: #111827;
+  font-size: 0.9rem;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.astra-icon-btn:hover { background: #f3f4f6; }
+
+.astra-play-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: none;
+  background: #111827;
+  color: #ffffff;
+  font-size: 0.85rem;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.astra-play-btn:hover { background: #1f2937; }
+
+.astra-time {
+  font-size: 0.8rem;
+  color: #374151;
+  min-width: 46px;
+  margin-left: 4px;
+}
+
+.astra-filmstrip {
+  position: relative;
+  height: 38px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #111827;
+  cursor: pointer;
+  user-select: none;
+}
+
+.astra-filmstrip-thumbs {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+
+.astra-filmstrip-thumbs img {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.astra-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  margin-left: -2px;
+  background: #ffffff;
+  border-radius: 2px;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+}
+
+.astra-frame-count {
+  font-size: 0.76rem;
+  color: #6b7280;
+  white-space: nowrap;
+}

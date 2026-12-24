@@ -757,6 +757,57 @@ export class LocalGpuGazePlayer {
       if (len < 6) continue;
       const px = -dy / len, py = dx / len;
 
+      // Minimalist Astra Sightline style (crisp white line, 3 ruler ticks, eye ring, crosshair reticle)
+      if (cfg.beamStyle === "astra") {
+        ctx.save();
+        ctx.strokeStyle = "rgba(18, 22, 28, 0.7)";
+        ctx.lineWidth = Math.max(3, 3.2 * scale);
+        ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(tx, ty); ctx.stroke();
+
+        ctx.strokeStyle = "#f8faff";
+        ctx.lineWidth = Math.max(1.4, 1.6 * scale);
+        ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(tx, ty); ctx.stroke();
+
+        if (len > 60 * scale) {
+          const th = 4.5 * scale;
+          ctx.lineWidth = 1;
+          for (const frac of [0.25, 0.5, 0.75]) {
+            const kx = mx + dx * frac, ky = my + dy * frac;
+            ctx.beginPath();
+            ctx.moveTo(kx - px * th, ky - py * th);
+            ctx.lineTo(kx + px * th, ky + py * th);
+            ctx.stroke();
+          }
+        }
+
+        const or = Math.max(4, 6 * scale);
+        ctx.strokeStyle = "#f8faff";
+        ctx.lineWidth = 1.6 * scale;
+        ctx.beginPath(); ctx.arc(mx, my, or, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = "#181c24";
+        ctx.beginPath(); ctx.arc(mx, my, 2 * scale, 0, Math.PI * 2); ctx.fill();
+
+        const rr = Math.max(11, 15 * scale);
+        const tl = 5.5 * scale;
+        ctx.strokeStyle = "rgba(18, 22, 28, 0.7)";
+        ctx.lineWidth = 3 * scale;
+        ctx.beginPath(); ctx.arc(tx, ty, rr, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = "#f8faff";
+        ctx.lineWidth = 1.6 * scale;
+        ctx.beginPath(); ctx.arc(tx, ty, rr, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = "#f8faff";
+        ctx.beginPath(); ctx.arc(tx, ty, 4 * scale, 0, Math.PI * 2); ctx.fill();
+        for (const deg of [0, 90, 180, 270]) {
+          const rad = (deg * Math.PI) / 180;
+          ctx.beginPath();
+          ctx.moveTo(tx + Math.cos(rad) * (rr - 1), ty + Math.sin(rad) * (rr - 1));
+          ctx.lineTo(tx + Math.cos(rad) * (rr + tl), ty + Math.sin(rad) * (rr + tl));
+          ctx.stroke();
+        }
+        ctx.restore();
+        continue;
+      }
+
       // 1. Exact binocular convergence geometry:
       //    Two faint hairlines from left & right pupils cross at convPt,
       //    translucent 3D cone expands outward from convPt,

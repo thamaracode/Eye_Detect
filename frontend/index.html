@@ -242,8 +242,52 @@
             </div>
           </div>
 
-          <div class="video-frame">
-            <video id="outputVideo" controls playsinline></video>
+          <div class="video-frame astra-video-wrap">
+            <video id="outputVideo" playsinline></video>
+            <button type="button" id="speedToggleBtn" class="astra-speed-pill mono" title="Toggle 1x / 1/3x slow motion">▶ 1x</button>
+          </div>
+
+          <!-- Astra 6.3 Style Inspector Tray (Eye Detail 3.0x + Horizontal/Vertical Movement Chart + Filmstrip Scrubber) -->
+          <div class="astra-tray">
+            <div class="astra-cards-row">
+              <div class="astra-card astra-eye-card">
+                <div class="astra-card-head">
+                  <span class="astra-card-title">Eye detail</span>
+                  <span class="astra-zoom-pill mono">3.0×</span>
+                </div>
+                <div class="astra-eye-viewport">
+                  <canvas id="eyeDetailCanvas" width="320" height="170"></canvas>
+                </div>
+              </div>
+
+              <div class="astra-card astra-chart-card">
+                <div class="astra-card-head">
+                  <span class="astra-card-title">Eye movement</span>
+                  <div class="astra-legend">
+                    <span class="leg-item"><i class="leg-dot blue"></i> Horizontal</span>
+                    <span class="leg-item"><i class="leg-dot orange"></i> Vertical</span>
+                  </div>
+                </div>
+                <div class="astra-chart-wrap">
+                  <canvas id="eyeCurveCanvas" width="600" height="170"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <!-- Transport + Visual Filmstrip Scrubber -->
+            <div class="astra-transport">
+              <div class="astra-controls">
+                <button type="button" id="stepBackBtn" class="astra-icon-btn" title="Previous frame">⏮</button>
+                <button type="button" id="playPauseBtn" class="astra-play-btn" title="Play / Pause">▶</button>
+                <button type="button" id="stepFwdBtn" class="astra-icon-btn" title="Next frame">⏭</button>
+                <span id="astraTimeLabel" class="astra-time mono">0.00s</span>
+              </div>
+              <div id="filmstripScrubber" class="astra-filmstrip" title="Click or drag to scrub">
+                <div id="filmstripThumbs" class="astra-filmstrip-thumbs"></div>
+                <div id="filmstripPlayhead" class="astra-playhead" style="left: 0%"></div>
+              </div>
+              <span id="astraFrameLabel" class="astra-frame-count mono">F 000 / 000</span>
+            </div>
           </div>
 
           <!-- Interactive Gaze Timeline -->
@@ -301,7 +345,8 @@
             <span>Gaze Pointer Style</span>
           </label>
           <select id="beamStyle" class="select-input">
-            <option value="straight" selected>Direct Straight Line</option>
+            <option value="astra" selected>Minimalist Sightline (Astra)</option>
+            <option value="straight">Direct Straight Line</option>
             <option value="cone">Volumetric 3D Cone</option>
           </select>
         </div>

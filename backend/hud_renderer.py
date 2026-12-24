@@ -331,6 +331,67 @@ def draw_detected_objects(frame: np.ndarray, objects: list, scale: float) -> Non
         )
 
 
+def _draw_astra_sightline(
+    out: np.ndarray,
+    face: TrackedFaceGaze,
+    scale: float,
+) -> None:
+    """Minimalist crisp white sightline with eye ring, 3 ruler ticks, and crosshair reticle."""
+    if not face.target:
+        return
+
+    lx, ly = face.left_eye
+    rx, ry = face.right_eye
+    mx, my = face.eye_mid
+    tx, ty = face.target.hit_point
+
+    dx = tx - mx
+    dy = ty - my
+    beam_len = math.hypot(dx, dy)
+    if beam_len < 6.0:
+        return
+    ux, uy = dx / beam_len, dy / beam_len
+    px, py = -uy, ux
+
+    # Origin point: use eye_mid (or closer visible eye) with crisp white ring + dark inner dot
+    ox, oy = int(round(mx)), int(round(my))
+    ex, ey = int(round(tx)), int(round(ty))
+    orig_r = max(4, int(round(6.0 * scale)))
+
+    # Subtle dark shadow behind white line for contrast on bright backgrounds
+    cv2.line(out, (ox, oy), (ex, ey), (20, 22, 26), max(3, int(round(3.2 * scale))), cv2.LINE_AA)
+    cv2.line(out, (ox, oy), (ex, ey), (248, 250, 255), max(1, int(round(1.6 * scale))), cv2.LINE_AA)
+
+    # 3 subtle perpendicular ruler tick marks evenly spaced along the sightline
+    if beam_len > 60.0 * scale:
+        tick_h = max(3, int(round(4.5 * scale)))
+        for frac in (0.25, 0.50, 0.75):
+            kx = mx + dx * frac
+            ky = my + dy * frac
+            p1 = (int(round(kx - px * tick_h)), int(round(ky - py * tick_h)))
+            p2 = (int(round(kx + px * tick_h)), int(round(ky + py * tick_h)))
+            cv2.line(out, p1, p2, (245, 248, 252), 1, cv2.LINE_AA)
+
+    # Crisp white eye origin ring
+    cv2.circle(out, (ox, oy), orig_r + 1, (20, 22, 26), 2, cv2.LINE_AA)
+    cv2.circle(out, (ox, oy), orig_r, (250, 252, 255), max(1, int(round(1.6 * scale))), cv2.LINE_AA)
+    cv2.circle(out, (ox, oy), max(2, int(round(2.0 * scale))), (25, 28, 34), -1, cv2.LINE_AA)
+
+    # Target crosshair reticle (double ring + 4 outer tick marks)
+    ret_r = max(11, int(round(15.0 * scale)))
+    inner_r = max(3, int(round(4.5 * scale)))
+    tick_len = max(4, int(round(5.5 * scale)))
+    cv2.circle(out, (ex, ey), ret_r + 1, (20, 22, 26), 2, cv2.LINE_AA)
+    cv2.circle(out, (ex, ey), ret_r, (250, 252, 255), max(1, int(round(1.6 * scale))), cv2.LINE_AA)
+    cv2.circle(out, (ex, ey), inner_r, (250, 252, 255), -1, cv2.LINE_AA)
+    for deg in (0, 90, 180, 270):
+        rad = math.radians(deg)
+        c, s = math.cos(rad), math.sin(rad)
+        p1 = (int(round(tx + c * (ret_r - 1))), int(round(ty + s * (ret_r - 1))))
+        p2 = (int(round(tx + c * (ret_r + tick_len))), int(round(ty + s * (ret_r + tick_len))))
+        cv2.line(out, p1, p2, (250, 252, 255), max(1, int(round(1.5 * scale))), cv2.LINE_AA)
+
+
 def render_gaze_overlay(
     frame_bgr: np.ndarray,
     faces: List[TrackedFaceGaze],
@@ -342,7 +403,7 @@ def render_gaze_overlay(
     scale = max(0.55, min(1.6, min(w, h) / 720.0))
 
     if not faces:
-        if config.show_hud:
+        if config.show_hud and config.beam_style != "astra":
             out = frame_bgr.copy()
             badge = "TRACKING: 0 FACES"
             fs = max(0.35, 0.40 * scale)
@@ -368,6 +429,24 @@ def render_gaze_overlay(
                 key=lambda f: (1 if (f.target and f.target.is_person_hit) else 0, f.iod_px),
             )
         ]
+
+    # Astra minimalist sightline mode: ultra-clean white line + reticle, no clutter on video
+    if config.beam_style == "astra":
+        for face in active_faces:
+            _draw_astra_sightline(out, face, scale)
+        # Subtle bottom-right "SIMULATED SIGHTLINE" pill
+        pill = "SIMULATED SIGHTLINE"
+        fs = max(0.32, 0.36 * scale)
+        (tw, th), _ = cv2.getTextSize(pill, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
+        margin = max(10, int(round(14 * scale)))
+        px1, py1 = w - margin - tw - 16, h - margin - th - 12
+        px2, py2 = w - margin, h - margin
+        if px1 > 0 and py1 > 0:
+            sub = out[py1:py2, px1:px2].copy()
+            _draw_rounded_rect(sub, (0, 0), (px2 - px1 - 1, py2 - py1 - 1), (18, 20, 24), radius=4, thickness=-1)
+            cv2.addWeighted(sub, 0.72, out[py1:py2, px1:px2], 0.28, 0.0, out[py1:py2, px1:px2])
+            cv2.putText(out, pill, (px1 + 8, py2 - 6), cv2.FONT_HERSHEY_SIMPLEX, fs, (225, 230, 238), 1, cv2.LINE_AA)
+        return out
 
     cone_layer = np.zeros_like(out)
     glow_layer = np.zeros_like(out)

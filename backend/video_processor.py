@@ -8,6 +8,7 @@ End-to-end Video Processing Pipeline:
 
 from __future__ import annotations
 
+import base64
 import os
 import subprocess
 import time
@@ -118,8 +119,11 @@ def process_video(
     zone_counts: Counter = Counter()
     person_ids_seen = set()
     timeline: List[Dict[str, Any]] = []
-    # Sample timeline at ~5 Hz so JSON stays compact even for long videos
-    timeline_stride = max(1, int(round(fps / 5.0)))
+    # Keep high-resolution curve points (~15 Hz, capped at ~600 points) + 10 filmstrip thumbnails
+    est_total = max(1, total_frames)
+    timeline_stride = max(1, int(round(fps / 15.0)))
+    filmstrip_stride = max(1, est_total // 10)
+    filmstrip: List[str] = []
 
     frame_idx = 0
     faces_detected_frames = 0
@@ -133,6 +137,15 @@ def process_video(
 
             if out_w != orig_w or out_h != orig_h:
                 frame = cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_AREA)
+
+            # Capture 10 clean filmstrip thumbnails for the Astra scrubber bar
+            if len(filmstrip) < 10 and (frame_idx % filmstrip_stride == 0):
+                th_h = 44
+                th_w = max(24, int(round((out_w / max(1, out_h)) * th_h)))
+                thumb = cv2.resize(frame, (th_w, th_h), interpolation=cv2.INTER_AREA)
+                ok_jpg, jpg = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+                if ok_jpg:
+                    filmstrip.append("data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode("ascii"))
 
             t_sec = frame_idx / fps
             timestamp_ms = int(round(t_sec * 1000.0))
@@ -162,7 +175,8 @@ def process_video(
             if frame_idx % timeline_stride == 0:
                 timeline.append(
                     {
-                        "t": round(t_sec, 2),
+                        "f": frame_idx,
+                        "t": round(t_sec, 3),
                         "faces": [
                             {
                                 "id": f.track_id,
@@ -171,6 +185,12 @@ def process_video(
                                 "zone": f.target.zone if f.target else "NONE",
                                 "hit": bool(f.target and f.target.is_person_hit),
                                 "dist_cm": f.target.distance_to_face_cm if f.target else None,
+                                "eye_crop": [
+                                    round(f.eye_crop_box[0] / out_w, 4),
+                                    round(f.eye_crop_box[1] / out_h, 4),
+                                    round(f.eye_crop_box[2] / out_w, 4),
+                                    round(f.eye_crop_box[3] / out_h, 4),
+                                ],
                             }
                             for f in faces
                         ],
@@ -247,6 +267,7 @@ def process_video(
         "fixations": analytics.fixations[:30],
         "zone_breakdown": zone_breakdown,
         "timeline": timeline,
+        "filmstrip": filmstrip,
         "json_path": json_path,
         "csv_path": csv_path,
     }

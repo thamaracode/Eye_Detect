@@ -102,7 +102,7 @@ class GazeConfig:
     smoothing: float = 0.55  # 0.0 = raw, 0.88 = very smooth
     eye_sensitivity: float = 1.15
     ray_length_factor: float = 0.95
-    beam_style: str = "straight"  # "straight" or "cone"
+    beam_style: str = "astra"  # "astra" (minimalist white sightline), "straight", or "cone"
     show_all_faces: bool = True
     show_eye_inset: bool = True
     show_hud: bool = True

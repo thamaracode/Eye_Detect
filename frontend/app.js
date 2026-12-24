@@ -59,6 +59,17 @@ const progressPct = document.getElementById("progressPct");
 const resultCard = document.getElementById("resultCard");
 const resultFileName = document.getElementById("resultFileName");
 const outputVideo = document.getElementById("outputVideo");
+const speedToggleBtn = document.getElementById("speedToggleBtn");
+const eyeDetailCanvas = document.getElementById("eyeDetailCanvas");
+const eyeCurveCanvas = document.getElementById("eyeCurveCanvas");
+const stepBackBtn = document.getElementById("stepBackBtn");
+const playPauseBtn = document.getElementById("playPauseBtn");
+const stepFwdBtn = document.getElementById("stepFwdBtn");
+const astraTimeLabel = document.getElementById("astraTimeLabel");
+const astraFrameLabel = document.getElementById("astraFrameLabel");
+const filmstripScrubber = document.getElementById("filmstripScrubber");
+const filmstripThumbs = document.getElementById("filmstripThumbs");
+const filmstripPlayhead = document.getElementById("filmstripPlayhead");
 const downloadBtn = document.getElementById("downloadBtn");
 const downloadJsonBtn = document.getElementById("downloadJsonBtn");
 const downloadCsvBtn = document.getElementById("downloadCsvBtn");
@@ -682,8 +693,204 @@ function pollJob(jobId) {
   }, 600);
 }
 
+let currentResultStats = null;
+let astraRafId = null;
+let slowMoActive = false;
+
+function stopAstraInspector() {
+  if (astraRafId) {
+    cancelAnimationFrame(astraRafId);
+    astraRafId = null;
+  }
+}
+
+function getTimelineSampleAt(tSec) {
+  const tl = currentResultStats?.timeline;
+  if (!tl || !tl.length) return null;
+  let lo = 0, hi = tl.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (tl[mid].t < tSec) lo = mid + 1;
+    else hi = mid;
+  }
+  return tl[lo];
+}
+
+function drawAstraEyeDetail(sample) {
+  if (!eyeDetailCanvas || outputVideo.readyState < 2 || !outputVideo.videoWidth) return;
+  const ctx = eyeDetailCanvas.getContext("2d");
+  const cw = eyeDetailCanvas.width, ch = eyeDetailCanvas.height;
+  ctx.fillStyle = "#11141a";
+  ctx.fillRect(0, 0, cw, ch);
+
+  const faces = sample?.faces || [];
+  const primary = faces.find((f) => f.hit) || faces[0];
+  if (!primary || !primary.eye_crop) return;
+
+  const vw = outputVideo.videoWidth, vh = outputVideo.videoHeight;
+  const [nx1, ny1, nx2, ny2] = primary.eye_crop;
+  const sx = Math.max(0, nx1 * vw);
+  const sy = Math.max(0, ny1 * vh);
+  const sw = Math.max(16, (nx2 - nx1) * vw);
+  const sh = Math.max(10, (ny2 - ny1) * vh);
+  ctx.drawImage(outputVideo, sx, sy, sw, sh, 0, 0, cw, ch);
+
+  // Two crisp tiny white reference triangles above & below the eye (matching Astra 6.3)
+  const cx = cw * 0.5, cy = ch * 0.5;
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 12); ctx.lineTo(cx - 5, cy - 18); ctx.lineTo(cx + 5, cy - 18); ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + 12); ctx.lineTo(cx - 5, cy + 18); ctx.lineTo(cx + 5, cy + 18); ctx.closePath();
+  ctx.fill();
+}
+
+function drawAstraMovementChart(curSec) {
+  if (!eyeCurveCanvas) return;
+  const ctx = eyeCurveCanvas.getContext("2d");
+  const w = eyeCurveCanvas.width, h = eyeCurveCanvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const tl = currentResultStats?.timeline || [];
+  const dur = Math.max(0.01, currentResultStats?.duration_sec || outputVideo.duration || 1);
+  const padL = 10, padR = 10, padT = 14, padB = 14;
+  const gw = w - padL - padR, gh = h - padT - padB;
+
+  // Clean subtle grid lines
+  ctx.strokeStyle = "#f1f3f5";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + (gh * i) / 4;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+  }
+  for (let i = 0; i <= 6; i++) {
+    const x = padL + (gw * i) / 6;
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke();
+  }
+
+  if (!tl.length) return;
+
+  const mapX = (t) => padL + Math.max(0, Math.min(1, t / dur)) * gw;
+  const mapY = (deg) => padT + (0.5 - Math.max(-45, Math.min(45, deg)) / 95) * gh;
+
+  const drawCurve = (getter, colorSolid, colorFaded) => {
+    // Full faded preview curve
+    ctx.beginPath();
+    let started = false;
+    for (const s of tl) {
+      const f = (s.faces || []).find((x) => x.hit) || s.faces?.[0];
+      if (!f) { started = false; continue; }
+      const x = mapX(s.t), y = mapY(getter(f));
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = colorFaded;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Solid curve up to current playhead
+    ctx.beginPath();
+    started = false;
+    let lastPt = null;
+    for (const s of tl) {
+      if (s.t > curSec + 0.04) break;
+      const f = (s.faces || []).find((x) => x.hit) || s.faces?.[0];
+      if (!f) { started = false; continue; }
+      const x = mapX(s.t), y = mapY(getter(f));
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      lastPt = [x, y];
+    }
+    ctx.strokeStyle = colorSolid;
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    return lastPt;
+  };
+
+  const playX = mapX(curSec);
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(playX, padT); ctx.lineTo(playX, h - padB); ctx.stroke();
+
+  const ptH = drawCurve((f) => f.yaw, "#2563eb", "rgba(37, 99, 235, 0.25)");
+  const ptV = drawCurve((f) => f.pitch, "#ea580c", "rgba(234, 88, 12, 0.25)");
+
+  if (ptH) {
+    ctx.fillStyle = "#2563eb";
+    ctx.beginPath(); ctx.arc(ptH[0], ptH[1], 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+  if (ptV) {
+    ctx.fillStyle = "#ea580c";
+    ctx.beginPath(); ctx.arc(ptV[0], ptV[1], 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function updateAstraInspectorFrame() {
+  if (!currentResultStats) return;
+  const cur = outputVideo.currentTime || 0;
+  const dur = Math.max(0.01, outputVideo.duration || currentResultStats.duration_sec || 1);
+  const fps = currentResultStats.fps || 30;
+  const totalF = currentResultStats.total_frames || Math.round(dur * fps);
+  const curF = Math.min(totalF, Math.max(0, Math.round(cur * fps)));
+
+  astraTimeLabel.textContent = `${cur.toFixed(2)}s`;
+  astraFrameLabel.textContent = `F ${String(curF).padStart(3, "0")} / ${totalF}`;
+  filmstripPlayhead.style.left = `${Math.max(0, Math.min(100, (cur / dur) * 100))}%`;
+  playPauseBtn.textContent = outputVideo.paused ? "▶" : "⏸";
+  speedToggleBtn.textContent = outputVideo.paused ? "⏸ Paused" : (slowMoActive ? "↻ ⅓x" : "▶ 1x");
+
+  const sample = getTimelineSampleAt(cur);
+  drawAstraEyeDetail(sample);
+  drawAstraMovementChart(cur);
+}
+
+function startAstraInspectorLoop() {
+  stopAstraInspector();
+  const loop = () => {
+    updateAstraInspectorFrame();
+    astraRafId = requestAnimationFrame(loop);
+  };
+  astraRafId = requestAnimationFrame(loop);
+}
+
+playPauseBtn.addEventListener("click", () => {
+  if (outputVideo.paused) outputVideo.play().catch(() => {});
+  else outputVideo.pause();
+});
+
+speedToggleBtn.addEventListener("click", () => {
+  slowMoActive = !slowMoActive;
+  outputVideo.playbackRate = slowMoActive ? 0.33 : 1.0;
+  updateAstraInspectorFrame();
+});
+
+stepBackBtn.addEventListener("click", () => {
+  outputVideo.pause();
+  const dt = 1 / (currentResultStats?.fps || 30);
+  outputVideo.currentTime = Math.max(0, outputVideo.currentTime - dt);
+});
+
+stepFwdBtn.addEventListener("click", () => {
+  outputVideo.pause();
+  const dt = 1 / (currentResultStats?.fps || 30);
+  outputVideo.currentTime = Math.min(outputVideo.duration || 9999, outputVideo.currentTime + dt);
+});
+
+function scrubFromEvent(el, e) {
+  const rect = el.getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  const dur = outputVideo.duration || currentResultStats?.duration_sec || 0;
+  if (dur > 0) outputVideo.currentTime = frac * dur;
+}
+
+filmstripScrubber.addEventListener("click", (e) => scrubFromEvent(filmstripScrubber, e));
+eyeCurveCanvas.addEventListener("click", (e) => scrubFromEvent(eyeCurveCanvas, e));
+
 function renderResults(data) {
   const stats = data.stats || {};
+  currentResultStats = stats;
+  slowMoActive = false;
+  outputVideo.playbackRate = 1.0;
+
   resultFileName.textContent = `${data.filename.replace(/\.[^.]+$/, "")}_gaze3d.mp4`;
   outputVideo.src = `${data.video_url}?t=${Date.now()}`;
   downloadBtn.href = data.download_url;
@@ -695,6 +902,15 @@ function renderResults(data) {
     downloadCsvBtn.href = data.csv_url;
     downloadCsvBtn.classList.remove("hidden");
   }
+
+  // Populate visual filmstrip thumbnails
+  filmstripThumbs.innerHTML = "";
+  (stats.filmstrip || []).forEach((src) => {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "";
+    filmstripThumbs.appendChild(img);
+  });
 
   statPeople.textContent = stats.unique_people ?? "0";
   statDetect.textContent = `${stats.face_detection_rate ?? 0}%`;
@@ -734,4 +950,5 @@ function renderResults(data) {
   });
 
   showView("result");
+  startAstraInspectorLoop();
 }
