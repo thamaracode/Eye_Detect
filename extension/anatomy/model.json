@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "groups": [
+    "skeleton",
+    "deep",
+    "surface",
+    "organs",
+    "eyes"
+  ],
+  "organSources": [
+    "hra_brain.glb",
+    "hra_heart.glb",
+    "hra_liver.glb",
+    "hra_kidney_left.glb",
+    "hra_kidney_right.glb",
+    "hra_VH_M_Lung.glb",
+    "hra_VH_M_Small_Intestine.glb",
+    "hra_SBU_M_Intestine_Large.glb",
+    "hra_VH_M_Pancreas.glb",
+    "hra_VH_M_Spleen.glb"
+  ]
+}

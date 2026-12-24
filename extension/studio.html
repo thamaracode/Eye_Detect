@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GAZE 3D Studio</title>
+  <link rel="stylesheet" href="studio.css">
+  <script defer src="gaze_history.js"></script>
+  <script defer src="anatomy_renderer.js"></script>
+  <script defer src="anatomy_tracking.js"></script>
+  <script defer src="content.js"></script>
+  <script defer src="studio.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="mark">◉</span><div><h1>GAZE<span>3D</span></h1><p>Eye line-of-sight studio</p></div></div>
+      <div class="legend"><span class="gold">● Target lock</span><span class="cyan">● Open-space scan</span><span class="green">● Camera lock</span></div>
+    </header>
+    <main class="workspace">
+      <section class="main-column">
+        <nav class="tabs" aria-label="Video source">
+          <button data-mode="webcam">◉ Webcam + calibration</button>
+          <button data-mode="local" class="active">↑ Local video</button>
+          <button data-mode="youtube">▷ YouTube video</button>
+        </nav>
+        <section class="card source-card">
+          <div id="localControls" class="source-controls">
+            <span class="tag">LOCAL VIDEO</span><span id="fileName" class="muted">Choose a video from your computer</span>
+            <button id="chooseFile" class="primary">Choose video</button>
+            <input id="fileInput" type="file" accept="video/*" hidden>
+          </div>
+          <div id="webcamControls" class="source-controls" hidden>
+            <span class="tag">WEBCAM</span><span id="calStatus" class="muted">Uncalibrated</span>
+            <button id="startWebcam" class="primary">Start webcam</button>
+            <button id="calibrate" disabled>5-point calibrate</button>
+            <button id="clearCal" disabled>Clear calibration</button>
+          </div>
+          <form id="youtubeControls" class="source-controls" hidden>
+            <input id="youtubeUrl" type="url" placeholder="Paste a YouTube video URL" required>
+            <button class="primary" type="submit">Open video tab ↗</button>
+          </form>
+          <div id="stage" class="stage">
+            <video id="video" controls playsinline></video>
+            <div id="placeholder" class="placeholder"><span>◉</span><strong>Video stage</strong><p id="placeholderText">Choose a local video to start tracking.</p></div>
+            <div id="calOverlay" class="cal-overlay" hidden>
+              <p id="calPrompt"></p><button id="calDot" aria-label="Click while looking at the target"></button>
+              <button id="cancelCal" class="cancel">Cancel</button>
+            </div>
+          </div>
+          <div class="status-line"><span id="status" role="status">Ready · Waiting for video</span><span id="backend" class="muted">Detector idle</span></div>
+        </section>
+        <section class="inspector">
+          <div class="card eye-card">
+            <div class="card-head"><h2>Eye detail</h2><span class="tag">3× VIEW</span></div>
+            <canvas id="eyeCanvas" width="420" height="230"></canvas>
+            <p id="eyeStatus" class="muted">Waiting for a face</p>
+          </div>
+          <div class="card chart-card">
+            <div class="card-head"><h2>Eye movement</h2><select id="subject" aria-label="Gaze subject"><option value="auto">Auto subject</option></select></div>
+            <div class="chart-legend"><span class="cyan">● Horizontal</span><span class="gold">● Vertical</span></div>
+            <canvas id="chart" width="800" height="240"></canvas>
+          </div>
+        </section>
+        <section class="card transport">
+          <div class="card-head"><h2>Timeline</h2><span id="timeLabel" class="muted">0:00 / 0:00</span></div>
+          <div class="transport-controls">
+            <button id="stepBack" aria-label="Previous frame" disabled>◀|</button>
+            <button id="playPause" class="primary" disabled>▶ Play</button>
+            <button id="stepForward" aria-label="Next frame" disabled>|▶</button>
+          </div>
+          <div id="filmstrip" class="filmstrip" aria-label="Video thumbnails"></div>
+          <input id="seek" type="range" min="0" max="1000" value="0" disabled aria-label="Seek video">
+          <h2>Gaze lock timeline</h2>
+          <div id="lockTimeline" class="lock-timeline" aria-label="Gaze lock timeline"></div>
+          <p class="muted timeline-note">Gold · person lock &nbsp; Green · camera lock &nbsp; Cyan · scan</p>
+        </section>
+        <section class="stats-grid">
+          <div class="card stat"><span>People tracked</span><strong id="statPeople">—</strong></div>
+          <div class="card stat"><span>Horizontal gaze</span><strong id="statYaw">—</strong></div>
+          <div class="card stat"><span>Vertical gaze</span><strong id="statPitch">—</strong></div>
+          <div class="card stat"><span>Current target</span><strong id="statTarget">—</strong></div>
+        </section>
+      </section>
+      <aside class="card settings">
+        <div class="card-head"><h2>Analysis settings</h2><span class="tag">LIVE</span></div>
+        <label class="toggle">Full-body anatomy overlay <input id="anatomyEnabled" type="checkbox"></label>
+        <button id="playAnatomy">Play white skull → muscles</button>
+        <label class="range-label">Anatomy layers
+          <select id="anatomyLayer"><option value="reveal">Skull → muscles reveal</option><option value="inside">Skeleton and organs</option><option value="skeleton">Skeleton</option><option value="organs">Organs</option><option value="muscles">Surface muscles</option><option value="deep">Deep muscles</option><option value="all">All layers</option></select>
+        </label>
+        <label class="range-label">Focus
+          <select id="anatomyFocus"><option value="body">Full body</option><option value="head">Skull and brain</option></select>
+        </label>
+        <label class="range-label">Appearance
+          <select id="anatomyAppearance"><option value="white">White bone and natural muscle</option><option value="natural">Natural colors</option><option value="blue">Blue X-ray</option></select>
+        </label>
+        <label class="toggle">Animate muscle reveal <input id="anatomyAnimate" type="checkbox"></label>
+        <label class="range-label">Muscle reveal <output id="anatomyRevealVal"></output><input id="anatomyReveal" type="range" min="0" max="1" step=".01"></label>
+        <label class="range-label">Anatomy opacity <output id="anatomyOpacityVal"></output><input id="anatomyOpacity" type="range" min=".1" max="1" step=".05"></label>
+        <label class="toggle">Show gaze lines <input id="showGaze" type="checkbox"></label>
+        <a class="anatomy-link" href="anatomy.html" target="_blank">Open 3D anatomy viewer ↗</a>
+        <p class="note">Live anatomy follows up to four visible people. Alignment is approximate.</p>
+        <hr>
+        <label class="range-label" for="beamStyle">Gaze line style
+          <select id="beamStyle"><option value="astra">White sightline</option><option value="beam">3D colored beam</option></select>
+        </label>
+        <label class="range-label">People to track <output id="maxFacesVal"></output><input id="maxFaces" type="range" min="1" max="10" step="1"></label>
+        <label class="range-label">Gaze smoothing <output id="smoothingVal"></output><input id="smoothing" type="range" min="0" max=".85" step=".05"></label>
+        <label class="range-label">Eye sensitivity <output id="eyeSensitivityVal"></output><input id="eyeSensitivity" type="range" min=".6" max="2" step=".1"></label>
+        <label class="range-label">Beam glow <output id="glowIntensityVal"></output><input id="glowIntensity" type="range" min=".3" max="1.8" step=".1"></label>
+        <hr>
+        <label class="toggle">Track all people <input id="showAllFaces" type="checkbox"></label>
+        <label class="toggle">3D perspective rings <input id="showDepthRings" type="checkbox"></label>
+        <label class="toggle">Target reticle <input id="showReticle" type="checkbox"></label>
+        <label class="toggle">Telemetry HUD <input id="showHud" type="checkbox"></label>
+        <label class="toggle">Gaze heatmap <input id="showHeatmap" type="checkbox"></label>
+        <button id="clearHeatmap">Clear heatmap</button>
+        <hr>
+        <h2>Session</h2>
+        <p id="sessionStatus" class="muted">No samples recorded</p>
+        <div class="export-row"><button id="exportJson" disabled>JSON</button><button id="exportCsv" disabled>CSV</button></div>
+        <button id="clearSession">Clear session</button>
+        <button id="recordVideo" disabled>Record annotated WebM</button>
+        <p class="note">Video recording runs in real time and is silent.</p>
+        <p class="note">Gaze and target positions are estimates. YouTube opens in a separate tab and requires accessible video frames.</p>
+      </aside>
+    </main>
+  </div>
+</body>
+</html>

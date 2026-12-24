@@ -62,6 +62,7 @@ const outputVideo = document.getElementById("outputVideo");
 const speedToggleBtn = document.getElementById("speedToggleBtn");
 const eyeDetailCanvas = document.getElementById("eyeDetailCanvas");
 const eyeCurveCanvas = document.getElementById("eyeCurveCanvas");
+const inspectorSubject = document.getElementById("inspectorSubject");
 const stepBackBtn = document.getElementById("stepBackBtn");
 const playPauseBtn = document.getElementById("playPauseBtn");
 const stepFwdBtn = document.getElementById("stepFwdBtn");
@@ -93,6 +94,7 @@ const smoothingEl = document.getElementById("smoothing");
 const eyeSensitivityEl = document.getElementById("eyeSensitivity");
 const glowIntensityEl = document.getElementById("glowIntensity");
 const maxDimensionEl = document.getElementById("maxDimension");
+const analysisRateEl = document.getElementById("analysisRate");
 const showAllFacesEl = document.getElementById("showAllFaces");
 const showEyeInsetEl = document.getElementById("showEyeInset");
 const showHudEl = document.getElementById("showHud");
@@ -105,6 +107,8 @@ let selectedFile = null;
 let previewObjectUrl = null;
 let pollTimer = null;
 let liveCheckTimer = null;
+let liveStreamController = null;
+let liveFrameUrl = null;
 let activeMode = "upload";
 let currentYoutubeMeta = null;
 let localGpuPlayer = null;
@@ -126,7 +130,7 @@ function getLiveConfig() {
   return {
     beamStyle: beamStyleEl.value,
     maxFaces: parseInt(maxFacesEl.value, 10) || 10,
-    smoothing: parseFloat(smoothingEl.value) || 0.55,
+    smoothing: Number.isFinite(parseFloat(smoothingEl.value)) ? parseFloat(smoothingEl.value) : 0.55,
     eyeSensitivity: parseFloat(eyeSensitivityEl.value) || 1.15,
     glowIntensity: parseFloat(glowIntensityEl.value) || 0.9,
     showAllFaces: showAllFacesEl.checked,
@@ -195,6 +199,16 @@ function formatDuration(sec) {
 }
 
 function stopLiveStream() {
+  if (liveStreamController) {
+    liveStreamController.abort();
+    liveStreamController = null;
+  }
+  liveStreamImg.onload = null;
+  liveStreamImg.onerror = null;
+  if (liveFrameUrl) {
+    URL.revokeObjectURL(liveFrameUrl);
+    liveFrameUrl = null;
+  }
   if (liveCheckTimer) {
     clearInterval(liveCheckTimer);
     liveCheckTimer = null;
@@ -523,6 +537,8 @@ function startLiveStream(startSec) {
     show_hud: showHudEl.checked ? "true" : "false",
     show_depth_rings: showDepthRingsEl.checked ? "true" : "false",
     show_reticle: showReticleEl.checked ? "true" : "false",
+    enable_objects: enableObjectsEl.checked ? "true" : "false",
+    show_heatmap: showHeatmapEl.checked ? "true" : "false",
     _t: String(Date.now()),
   });
 
@@ -531,21 +547,64 @@ function startLiveStream(startSec) {
   liveLoadingOverlay.classList.remove("hidden");
   showView("live");
 
-  const hideLoading = () => {
-    liveLoadingOverlay.classList.add("hidden");
-    if (liveCheckTimer) {
-      clearInterval(liveCheckTimer);
-      liveCheckTimer = null;
-    }
-  };
-  liveStreamImg.onload = hideLoading;
-  liveStreamImg.onerror = hideLoading;
-  liveStreamImg.src = `/api/youtube/live?${params.toString()}`;
+  if (liveStreamController) liveStreamController.abort();
+  const controller = new AbortController();
+  liveStreamController = controller;
+  readLiveFrames(`/api/youtube/live?${params.toString()}`, controller);
+}
 
-  // Failsafe for Chromium MJPEG streams where onload may not fire on multipart
-  liveCheckTimer = setInterval(() => {
-    if (liveStreamImg.naturalWidth > 0) hideLoading();
-  }, 200);
+async function readLiveFrames(url, controller) {
+  const decoder = new TextDecoder();
+  let buffer = new Uint8Array(0);
+  try {
+    const response = await fetch(url, { signal: controller.signal, cache: "no-store" });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(typeof body.detail === "string" ? body.detail : `Live stream failed (HTTP ${response.status}).`);
+    }
+    if (!response.body) throw new Error("Streaming is unavailable in this browser.");
+    const reader = response.body.getReader();
+    let received = false;
+    while (!controller.signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const joined = new Uint8Array(buffer.length + value.length);
+      joined.set(buffer);
+      joined.set(value, buffer.length);
+      buffer = joined;
+      while (true) {
+        let headerEnd = -1;
+        for (let i = 0; i + 3 < buffer.length; i++) {
+          if (buffer[i] === 13 && buffer[i+1] === 10 && buffer[i+2] === 13 && buffer[i+3] === 10) {
+            headerEnd = i; break;
+          }
+        }
+        if (headerEnd < 0) break;
+        const header = decoder.decode(buffer.subarray(0, headerEnd));
+        const match = /Content-Length:\s*(\d+)/i.exec(header);
+        if (!match) throw new Error("The live stream returned an invalid frame.");
+        const length = Number(match[1]);
+        if (length <= 0 || length > 20000000) throw new Error("The live stream returned an invalid frame size.");
+        const end = headerEnd + 4 + length;
+        if (buffer.length < end) break;
+        const frame = new Blob([buffer.slice(headerEnd + 4, end)], { type: "image/jpeg" });
+        const previous = liveFrameUrl;
+        liveFrameUrl = URL.createObjectURL(frame);
+        liveStreamImg.src = liveFrameUrl;
+        if (previous) URL.revokeObjectURL(previous);
+        liveLoadingOverlay.classList.add("hidden");
+        received = true;
+        buffer = buffer.subarray(end);
+      }
+      if (buffer.length > 21000000) throw new Error("The live stream frame exceeded the size limit.");
+    }
+    if (!received && !controller.signal.aborted) throw new Error("The stream ended before a frame was received.");
+  } catch (err) {
+    if (!controller.signal.aborted && liveStreamController === controller) {
+      liveLoadingOverlay.classList.add("hidden");
+      showError(err.message || "Could not open the live stream.");
+    }
+  }
 }
 
 watchLiveBtn.addEventListener("click", () => {
@@ -575,6 +634,7 @@ renderYoutubeBtn.addEventListener("click", async () => {
   form.append("eye_sensitivity", eyeSensitivityEl.value);
   form.append("glow_intensity", glowIntensityEl.value);
   form.append("max_dimension", maxDimensionEl.value);
+  form.append("inference_fps", analysisRateEl.value);
   form.append("show_all_faces", showAllFacesEl.checked ? "true" : "false");
   form.append("show_eye_inset", showEyeInsetEl.checked ? "true" : "false");
   form.append("show_hud", showHudEl.checked ? "true" : "false");
@@ -619,6 +679,7 @@ analyzeBtn.addEventListener("click", async () => {
   form.append("eye_sensitivity", eyeSensitivityEl.value);
   form.append("glow_intensity", glowIntensityEl.value);
   form.append("max_dimension", maxDimensionEl.value);
+  form.append("inference_fps", analysisRateEl.value);
   form.append("show_all_faces", showAllFacesEl.checked ? "true" : "false");
   form.append("show_eye_inset", showEyeInsetEl.checked ? "true" : "false");
   form.append("show_hud", showHudEl.checked ? "true" : "false");
@@ -713,7 +774,13 @@ function getTimelineSampleAt(tSec) {
     if (tl[mid].t < tSec) lo = mid + 1;
     else hi = mid;
   }
-  return tl[lo];
+  return lo > 0 && tSec - tl[lo - 1].t < tl[lo].t - tSec ? tl[lo - 1] : tl[lo];
+}
+
+function inspectorFace(sample) {
+  const faces = sample?.faces || [];
+  const id = inspectorSubject.value;
+  return id === "auto" ? faces[0] : faces.find((f) => String(f.id) === id);
 }
 
 function drawAstraEyeDetail(sample) {
@@ -723,8 +790,7 @@ function drawAstraEyeDetail(sample) {
   ctx.fillStyle = "#11141a";
   ctx.fillRect(0, 0, cw, ch);
 
-  const faces = sample?.faces || [];
-  const primary = faces.find((f) => f.hit) || faces[0];
+  const primary = inspectorFace(sample);
   if (!primary || !primary.eye_crop) return;
 
   const vw = outputVideo.videoWidth, vh = outputVideo.videoHeight;
@@ -746,81 +812,82 @@ function drawAstraEyeDetail(sample) {
   ctx.fill();
 }
 
+let inspectorChartCache = null;
+
 function drawAstraMovementChart(curSec) {
-  if (!eyeCurveCanvas) return;
   const ctx = eyeCurveCanvas.getContext("2d");
   const w = eyeCurveCanvas.width, h = eyeCurveCanvas.height;
-  ctx.clearRect(0, 0, w, h);
-
-  const tl = currentResultStats?.timeline || [];
   const dur = Math.max(0.01, currentResultStats?.duration_sec || outputVideo.duration || 1);
   const padL = 10, padR = 10, padT = 14, padB = 14;
   const gw = w - padL - padR, gh = h - padT - padB;
-
-  // Clean subtle grid lines
-  ctx.strokeStyle = "#f1f3f5";
-  ctx.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) {
-    const y = padT + (gh * i) / 4;
-    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
-  }
-  for (let i = 0; i <= 6; i++) {
-    const x = padL + (gw * i) / 6;
-    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke();
-  }
-
-  if (!tl.length) return;
-
   const mapX = (t) => padL + Math.max(0, Math.min(1, t / dur)) * gw;
-  const mapY = (deg) => padT + (0.5 - Math.max(-45, Math.min(45, deg)) / 95) * gh;
-
-  const drawCurve = (getter, colorSolid, colorFaded) => {
-    // Full faded preview curve
-    ctx.beginPath();
-    let started = false;
-    for (const s of tl) {
-      const f = (s.faces || []).find((x) => x.hit) || s.faces?.[0];
-      if (!f) { started = false; continue; }
-      const x = mapX(s.t), y = mapY(getter(f));
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+  const mapY = (v) => padT + (0.5 - Math.max(-45, Math.min(45, v)) / 95) * gh;
+  if (!inspectorChartCache || inspectorChartCache.stats !== currentResultStats ||
+      inspectorChartCache.subject !== inspectorSubject.value ||
+      inspectorChartCache.w !== w || inspectorChartCache.h !== h) {
+    const base = document.createElement("canvas");
+    const solid = document.createElement("canvas");
+    base.width = solid.width = w;
+    base.height = solid.height = h;
+    const b = base.getContext("2d"), c = solid.getContext("2d");
+    b.strokeStyle = "#e5e7eb";
+    b.lineWidth = 1;
+    b.beginPath();
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + gh * i / 4;
+      b.moveTo(padL, y); b.lineTo(w - padR, y);
     }
-    ctx.strokeStyle = colorFaded;
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-
-    // Solid curve up to current playhead
-    ctx.beginPath();
-    started = false;
-    let lastPt = null;
-    for (const s of tl) {
-      if (s.t > curSec + 0.04) break;
-      const f = (s.faces || []).find((x) => x.hit) || s.faces?.[0];
-      if (!f) { started = false; continue; }
-      const x = mapX(s.t), y = mapY(getter(f));
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
-      lastPt = [x, y];
+    for (let i = 0; i <= 6; i++) {
+      const x = padL + gw * i / 6;
+      b.moveTo(x, padT); b.lineTo(x, h - padB);
     }
-    ctx.strokeStyle = colorSolid;
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
-    return lastPt;
-  };
-
-  const playX = mapX(curSec);
-  ctx.strokeStyle = "#cbd5e1";
-  ctx.lineWidth = 1.4;
-  ctx.beginPath(); ctx.moveTo(playX, padT); ctx.lineTo(playX, h - padB); ctx.stroke();
-
-  const ptH = drawCurve((f) => f.yaw, "#2563eb", "rgba(37, 99, 235, 0.25)");
-  const ptV = drawCurve((f) => f.pitch, "#ea580c", "rgba(234, 88, 12, 0.25)");
-
-  if (ptH) {
-    ctx.fillStyle = "#2563eb";
-    ctx.beginPath(); ctx.arc(ptH[0], ptH[1], 4.5, 0, Math.PI * 2); ctx.fill();
+    b.stroke();
+    const tl = currentResultStats?.timeline || [];
+    const paths = [new Path2D(), new Path2D()];
+    const points = [];
+    let last = null;
+    for (const sample of tl) {
+      const face = inspectorFace(sample);
+      if (!face) { last = null; continue; }
+      const x = mapX(sample.t);
+      const ys = [mapY(face.yaw), mapY(face.pitch)];
+      const continuous = last && last.id === face.id;
+      paths.forEach((path, i) => {
+        if (continuous) path.lineTo(x, ys[i]);
+        else path.moveTo(x, ys[i]);
+      });
+      points.push({t: sample.t, x, ys});
+      last = {id: face.id};
+    }
+    const colors = ["#2563eb", "#ea580c"];
+    paths.forEach((path, i) => {
+      b.strokeStyle = colors[i]; b.globalAlpha = 0.25; b.lineWidth = 2.2; b.stroke(path);
+      c.strokeStyle = colors[i]; c.lineWidth = 2.6; c.stroke(path);
+    });
+    inspectorChartCache = {stats: currentResultStats, subject: inspectorSubject.value, w, h, base, solid, points};
   }
-  if (ptV) {
-    ctx.fillStyle = "#ea580c";
-    ctx.beginPath(); ctx.arc(ptV[0], ptV[1], 4.5, 0, Math.PI * 2); ctx.fill();
+  const cache = inspectorChartCache;
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(cache.base, 0, 0);
+  const playX = mapX(curSec);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, playX, h); ctx.clip();
+  ctx.drawImage(cache.solid, 0, 0);
+  ctx.restore();
+  ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(playX, padT); ctx.lineTo(playX, h - padB); ctx.stroke();
+  let lo = 0, hi = cache.points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cache.points[mid].t <= curSec) lo = mid + 1;
+    else hi = mid;
+  }
+  const point = cache.points[lo - 1];
+  if (point) {
+    ["#2563eb", "#ea580c"].forEach((color, i) => {
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(point.x, point.ys[i], 4.5, 0, Math.PI * 2); ctx.fill();
+    });
   }
 }
 
@@ -845,12 +912,25 @@ function updateAstraInspectorFrame() {
 
 function startAstraInspectorLoop() {
   stopAstraInspector();
+  updateAstraInspectorFrame();
+  if (outputVideo.paused) return;
+  let lastTime = -1;
   const loop = () => {
-    updateAstraInspectorFrame();
+    if (outputVideo.paused) { astraRafId = null; return; }
+    if (outputVideo.currentTime !== lastTime) {
+      lastTime = outputVideo.currentTime;
+      updateAstraInspectorFrame();
+    }
     astraRafId = requestAnimationFrame(loop);
   };
   astraRafId = requestAnimationFrame(loop);
 }
+
+outputVideo.addEventListener("play", startAstraInspectorLoop);
+outputVideo.addEventListener("pause", () => { stopAstraInspector(); updateAstraInspectorFrame(); });
+outputVideo.addEventListener("seeked", updateAstraInspectorFrame);
+outputVideo.addEventListener("loadeddata", updateAstraInspectorFrame);
+inspectorSubject.addEventListener("change", updateAstraInspectorFrame);
 
 playPauseBtn.addEventListener("click", () => {
   if (outputVideo.paused) outputVideo.play().catch(() => {});
@@ -888,6 +968,15 @@ eyeCurveCanvas.addEventListener("click", (e) => scrubFromEvent(eyeCurveCanvas, e
 function renderResults(data) {
   const stats = data.stats || {};
   currentResultStats = stats;
+  inspectorChartCache = null;
+  inspectorSubject.replaceChildren(new Option("Auto subject", "auto"));
+  const subjectIds = new Set();
+  for (const sample of stats.timeline || []) {
+    for (const face of sample.faces || []) subjectIds.add(face.id);
+  }
+  for (const id of [...subjectIds].sort((a, b) => a - b)) {
+    inspectorSubject.add(new Option(`Person ${id}`, String(id)));
+  }
   slowMoActive = false;
   outputVideo.playbackRate = 1.0;
 

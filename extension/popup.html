@@ -16,9 +16,45 @@
         </label>
       </div>
       <div id="statusBar" class="status-bar">Scanning page for videos…</div>
+      <button id="openStudio" class="studio-button">Open GAZE 3D Studio ↗</button>
     </header>
 
     <section class="controls">
+      <div class="anatomy-controls">
+        <div class="ctrl-head"><strong>Full-body anatomy</strong><span>3D</span></div>
+        <label class="toggle"><span>Overlay anatomy on video</span><input type="checkbox" id="anatomyEnabled" /><span class="sw"></span></label>
+        <button id="playAnatomy" class="studio-button">Play white skull → muscles</button>
+        <label class="style-label" for="anatomyLayer">Visible layers</label>
+        <select id="anatomyLayer">
+          <option value="reveal">Skull → muscles reveal</option>
+          <option value="inside">Skeleton and organs</option>
+          <option value="skeleton">Skeleton</option>
+          <option value="organs">Organs</option>
+          <option value="muscles">Surface muscles</option>
+          <option value="deep">Deep muscles</option>
+          <option value="all">Skeleton, organs and muscles</option>
+        </select>
+        <label class="style-label" for="anatomyFocus">Focus</label>
+        <select id="anatomyFocus">
+          <option value="body">Full body</option>
+          <option value="head">Skull and brain</option>
+        </select>
+        <label class="style-label" for="anatomyAppearance">Appearance</label>
+        <select id="anatomyAppearance">
+          <option value="white">White bone and natural muscle</option>
+          <option value="natural">Natural colors</option>
+          <option value="blue">Blue X-ray</option>
+        </select>
+        <label class="toggle"><span>Animate muscle reveal</span><input type="checkbox" id="anatomyAnimate" checked /><span class="sw"></span></label>
+        <div class="ctrl"><div class="ctrl-head"><span>Muscle reveal</span><strong id="valAnatomyReveal"></strong></div>
+          <input type="range" id="anatomyReveal" min="0" max="1" step=".01" value=".5" /></div>
+        <div class="ctrl"><div class="ctrl-head"><span>Overlay opacity</span><strong id="valAnatomyOpacity"></strong></div>
+          <input type="range" id="anatomyOpacity" min=".1" max="1" step=".05" value=".95" /></div>
+        <label class="toggle"><span>Show gaze lines</span><input type="checkbox" id="showGaze" checked /><span class="sw"></span></label>
+        <button id="openAnatomy" class="studio-button">Open 3D anatomy viewer ↗</button>
+        <p class="style-note">Tracks up to four visible people. Alignment is estimated.</p>
+      </div>
+      <div class="divider"></div>
       <div class="ctrl">
         <div class="ctrl-head">
           <span>Max People to Track</span>
@@ -38,9 +74,9 @@
       <div class="ctrl">
         <div class="ctrl-head">
           <span>Eye Sensitivity</span>
-          <strong id="valSensitivity">1.6×</strong>
+          <strong id="valSensitivity">1.2×</strong>
         </div>
-        <input type="range" id="eyeSensitivity" min="0.6" max="3.0" step="0.1" value="1.6" />
+        <input type="range" id="eyeSensitivity" min="0.6" max="2.0" step="0.1" value="1.2" />
       </div>
 
       <div class="ctrl">
@@ -52,6 +88,13 @@
       </div>
 
       <div class="divider"></div>
+
+      <label class="style-label" for="beamStyle">Gaze line style</label>
+      <select id="beamStyle">
+        <option value="astra">White sightline</option>
+        <option value="beam">3D colored beam</option>
+      </select>
+      <p class="style-note">White sightline keeps the video clear. Eye inset and chart overlays appear in 3D beam mode.</p>
 
       <label class="toggle">
         <span>Track All Detected People</span>
@@ -75,13 +118,23 @@
       </label>
       <label class="toggle">
         <span>Zoomed Eye Inset</span>
-        <input type="checkbox" id="showEyeInset" />
+        <input type="checkbox" id="showEyeInset" checked />
+        <span class="sw"></span>
+      </label>
+      <label class="toggle">
+        <span>Live Gaze Angle Chart</span>
+        <input type="checkbox" id="showMovementChart" checked />
+        <span class="sw"></span>
+      </label>
+      <label class="toggle">
+        <span>Gaze Heatmap</span>
+        <input type="checkbox" id="showHeatmap" />
         <span class="sw"></span>
       </label>
     </section>
 
     <footer class="footer">
-      Works on YouTube, Shorts, X, Instagram, Twitch &amp; any HTML5 video.
+      Gaze angles are estimates. Some sites restrict video frame access.
     </footer>
   </div>
   <script src="popup.js"></script>

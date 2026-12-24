@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import os
 import re
+import json
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 from typing import Any, Callable, Dict, Generator, Optional, Tuple
 
@@ -23,6 +26,8 @@ import yt_dlp
 
 from .gaze_engine import GazeConfig, GazeEngine
 from .hud_renderer import render_gaze_overlay
+from .analytics import SessionAnalytics
+from .object_detector import SceneObjectDetector, associate_gaze_with_objects
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FFMPEG_BIN_DIR = os.path.join(BASE_DIR, "bin")
@@ -73,7 +78,9 @@ def _pick_stream_format(info: Dict[str, Any], max_height: int = 720) -> Tuple[st
         is_https = 1 if proto in ("https", "http") else 0
         is_mp4 = 1 if ext == "mp4" else 0
         has_audio = 1 if acodec != "none" else 0
-        score = (within, is_https, is_mp4, has_audio, h if within else -h)
+        # Live processing needs video only. Prefer a video-only stream when
+        # available to avoid transferring an unused audio track.
+        score = (within, is_https, not has_audio, is_mp4, h if within else -h)
         candidates.append((score, url, w, h, float(f.get("fps") or 30.0)))
 
     if not candidates:
@@ -92,6 +99,102 @@ def _pick_stream_format(info: Dict[str, Any], max_height: int = 720) -> Tuple[st
     return best_url, w, h, fps
 
 
+def _video_only_formats(info: Dict[str, Any], max_height: int = 720):
+    """Rank downloadable video-only formats for the native streaming reader."""
+    formats = []
+    for fmt in info.get("formats") or []:
+        height = int(fmt.get("height") or 0)
+        width = int(fmt.get("width") or 0)
+        if (not fmt.get("url") or not fmt.get("format_id") or not width or not height
+                or (fmt.get("vcodec") or "none") == "none"
+                or (fmt.get("acodec") or "none") != "none"
+                or fmt.get("protocol") not in ("https", "http", "m3u8", "m3u8_native")):
+            continue
+        codec = str(fmt.get("vcodec") or "")
+        score = (height <= max_height, height if height <= max_height else -height,
+                 fmt.get("ext") == "mp4", codec.startswith(("avc1", "h264")))
+        formats.append((score, fmt))
+    formats.sort(key=lambda item: item[0], reverse=True)
+    return [fmt for _, fmt in formats]
+
+
+def _stream_error(logs):
+    """Summarize failures without returning signed media URLs."""
+    text = ""
+    for log in logs:
+        log.seek(0)
+        text += log.read().decode("utf-8", "replace")
+    if "403" in text or "Forbidden" in text:
+        return "YouTube rejected the video stream (HTTP 403). Try a local video or retry later."
+    if "timed out" in text.lower() or "timeout" in text.lower():
+        return "The video connection timed out. Check your connection and retry."
+    return "The video could not be decoded. Try a local video or retry later."
+
+
+class _VideoPipe:
+    """Feed yt-dlp's native video downloader into FFmpeg's decoder."""
+
+    def __init__(self, info, fmt, width, height, fps, start_sec):
+        self.logs = [tempfile.TemporaryFile(), tempfile.TemporaryFile()]
+        self.download = None
+        self.decode = None
+        try:
+            selected = dict(info)
+            selected["formats"] = [fmt]
+            selected.pop("requested_formats", None)
+            selected.pop("requested_downloads", None)
+            payload = json.dumps(yt_dlp.YoutubeDL.sanitize_info(selected)).encode("utf-8")
+            cmd = [
+                sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist",
+                "--quiet", "--no-warnings", "--no-progress", "--no-part", "--fixup", "never",
+                "--downloader", "native", "--http-chunk-size", "8M",
+                "--socket-timeout", "15", "--retries", "2", "--fragment-retries", "2",
+                "-f", "bestvideo", "-o", "-", "--load-info-json", "-",
+            ]
+            self.download = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                             stderr=self.logs[0])
+            self.download.stdin.write(payload)
+            self.download.stdin.close()
+            decode_cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", "pipe:0"]
+            if start_sec > 0:
+                decode_cmd += ["-ss", f"{float(start_sec):.2f}"]
+            decode_cmd += [
+                "-map", "0:v:0", "-an", "-sn", "-dn",
+                "-vf", f"fps={fps},scale={width}:{height}",
+                "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+            ]
+            self.decode = subprocess.Popen(decode_cmd, stdin=self.download.stdout,
+                                           stdout=subprocess.PIPE, stderr=self.logs[1],
+                                           bufsize=width * height * 3 * 2)
+            self.download.stdout.close()
+        except Exception:
+            self.close()
+            raise
+
+    def read(self, size):
+        return self.decode.stdout.read(size)
+
+    def error(self):
+        return _stream_error(self.logs)
+
+    def close(self):
+        for proc in (self.decode, self.download):
+            if proc is None:
+                continue
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            for stream in (proc.stdin, proc.stdout):
+                if stream and not stream.closed:
+                    stream.close()
+        for log in self.logs:
+            log.close()
+
+
 def get_youtube_info(url: str) -> Dict[str, Any]:
     """Fetch YouTube video metadata (title, thumbnail, channel, duration) without downloading."""
     clean_url = url.strip()
@@ -103,6 +206,8 @@ def get_youtube_info(url: str) -> Dict[str, Any]:
         "no_warnings": True,
         "noplaylist": True,
         "skip_download": True,
+        "socket_timeout": 15,
+        "retries": 2,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(clean_url, download=False)
@@ -217,46 +322,59 @@ def stream_youtube_gaze_mjpeg(
         "no_warnings": True,
         "noplaylist": True,
         "skip_download": True,
+        "socket_timeout": 15,
+        "retries": 2,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(clean_url, download=False)
 
-    stream_url, src_w, src_h, _ = _pick_stream_format(info, max_height=720)
-
-    scale = min(1.0, max_width / float(max(src_w, 1)))
-    out_w = max(2, int(round(src_w * scale)) & ~1)
-    out_h = max(2, int(round(src_h * scale)) & ~1)
-
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    cmd = [ffmpeg_exe, "-loglevel", "error"]
-    if start_sec > 0:
-        cmd += ["-ss", f"{float(start_sec):.2f}"]
-    cmd += [
-        "-i", stream_url,
-        "-vf", f"fps={target_fps},scale={out_w}:{out_h}",
-        "-f", "rawvideo",
-        "-pix_fmt", "bgr24",
-        "-",
-    ]
-
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=out_w * out_h * 3 * 2)
-    engine = GazeEngine(config=config)
-    frame_bytes = out_w * out_h * 3
+    formats = _video_only_formats(info, max_height=720)
+    if not formats:
+        raise RuntimeError("No compatible video-only stream is available. Try a local video.")
+    pipe = None
+    first_frame = None
+    failure = "The video could not be decoded. Try a local video or retry later."
+    engine = None
+    objects = None
     frame_idx = 0
-    t0 = time.monotonic()
 
     try:
-        while True:
-            if proc.stdout is None:
+        # Some formats can be listed yet fail when downloaded. Try a small
+        # number of alternatives before committing the HTTP response.
+        for fmt in formats[:4]:
+            src_w, src_h = int(fmt["width"]), int(fmt["height"])
+            scale = min(1.0, max_width / float(src_w))
+            out_w = max(2, int(round(src_w * scale)) & ~1)
+            out_h = max(2, int(round(src_h * scale)) & ~1)
+            frame_bytes = out_w * out_h * 3
+            pipe = _VideoPipe(info, fmt, out_w, out_h, target_fps, start_sec)
+            first_frame = pipe.read(frame_bytes)
+            if len(first_frame) == frame_bytes:
                 break
-            raw = proc.stdout.read(frame_bytes)
+            failure = pipe.error()
+            pipe.close()
+            pipe = None
+        if pipe is None or first_frame is None:
+            raise RuntimeError(failure)
+        analytics = SessionAnalytics(out_w, out_h) if config.show_heatmap else None
+        engine = GazeEngine(config=config)
+        objects = SceneObjectDetector() if config.enable_objects else None
+        t0 = time.monotonic()
+        while True:
+            raw = first_frame if frame_idx == 0 else pipe.read(frame_bytes)
             if len(raw) < frame_bytes:
                 break
 
             frame = np.frombuffer(raw, dtype=np.uint8).reshape((out_h, out_w, 3)).copy()
             ts_ms = int((frame_idx / float(target_fps)) * 1000.0)
             faces = engine.process_frame(frame, ts_ms)
-            rendered = render_gaze_overlay(frame, faces, config)
+            detections = objects.detect(frame) if objects and faces else []
+            if detections:
+                associate_gaze_with_objects(faces, detections, out_w, out_h)
+            if analytics:
+                analytics.record_frame(frame_idx, frame_idx / float(target_fps), faces, record_event=False)
+            base = analytics.render_heatmap_overlay(frame) if analytics else frame
+            rendered = render_gaze_overlay(base, faces, config, objects=detections)
 
             # Live timestamp badge in bottom-right corner
             cur_sec = start_sec + (frame_idx / float(target_fps))
@@ -291,10 +409,9 @@ def stream_youtube_gaze_mjpeg(
             if expected > elapsed:
                 time.sleep(min(0.08, expected - elapsed))
     finally:
-        engine.close()
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        if engine is not None:
+            engine.close()
+        if objects is not None:
+            objects.close()
+        if pipe is not None:
+            pipe.close()

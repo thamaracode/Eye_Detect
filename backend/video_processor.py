@@ -9,8 +9,10 @@ End-to-end Video Processing Pipeline:
 from __future__ import annotations
 
 import base64
+import math
 import os
 import subprocess
+import tempfile
 import time
 from collections import Counter
 from typing import Any, Callable, Dict, List, Optional
@@ -27,51 +29,48 @@ from .object_detector import SceneObjectDetector, associate_gaze_with_objects
 ProgressCallback = Callable[[int, int, str], None]
 
 
-def _reencode_h264_with_audio(
-    raw_video_path: str,
-    original_video_path: str,
-    final_output_path: str,
-) -> None:
-    """Transcode OpenCV output to web-compatible H.264 MP4 and copy original audio if present."""
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+class _VideoEncoder:
+    """Encode rendered frames once and mux the source audio in the same pass."""
 
-    # Try muxing video from raw_video_path + optional audio from original_video_path
-    cmd = [
-        ffmpeg_exe,
-        "-y",
-        "-i", raw_video_path,
-        "-i", original_video_path,
-        "-map", "0:v:0",
-        "-map", "1:a?",
-        "-c:v", "libx264",
-        "-preset", "fast",
-        "-crf", "20",
-        "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-shortest",
-        final_output_path,
-    ]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.returncode != 0 or not os.path.isfile(final_output_path):
-        # Fallback: video-only H.264 (in case source audio codec cannot be copied/transcoded)
-        cmd_no_audio = [
-            ffmpeg_exe,
-            "-y",
-            "-i", raw_video_path,
-            "-c:v", "libx264",
-            "-preset", "fast",
-            "-crf", "20",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            final_output_path,
+    def __init__(self, output_path, source_path, width, height, fps):
+        self.output_path = output_path
+        self.partial_path = output_path + ".partial.mp4"
+        self.log = tempfile.TemporaryFile()
+        cmd = [
+            imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "bgr24", "-s:v", f"{width}x{height}",
+            "-r", str(fps), "-i", "pipe:0", "-i", source_path,
+            "-map", "0:v:0", "-map", "1:a?", "-c:v", "libx264",
+            "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-shortest", "-movflags", "+faststart",
+            self.partial_path,
         ]
-        proc2 = subprocess.run(cmd_no_audio, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if proc2.returncode != 0:
-            raise RuntimeError(
-                f"FFmpeg transcode failed: {proc2.stderr.decode('utf-8', errors='ignore')[-500:]}"
-            )
+        try:
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.log)
+        except Exception:
+            self.log.close()
+            raise
+
+    def write(self, frame):
+        self.proc.stdin.write(memoryview(frame).cast("B"))
+
+    def finish(self, success):
+        try:
+            if success:
+                self.proc.stdin.close()
+                code = self.proc.wait()
+                if code:
+                    self.log.seek(0)
+                    raise RuntimeError("FFmpeg encoding failed. " + self.log.read().decode("utf-8", "replace")[-700:])
+                os.replace(self.partial_path, self.output_path)
+            else:
+                self.proc.kill()
+                self.proc.wait()
+                self.proc.stdin.close()
+        finally:
+            self.log.close()
+            if os.path.isfile(self.partial_path):
+                os.remove(self.partial_path)
 
 
 def process_video(
@@ -103,16 +102,19 @@ def process_video(
     out_h = max(2, int(round(orig_h * scale)) & ~1)
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    raw_temp_path = output_path + ".raw.mp4"
-
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(raw_temp_path, fourcc, fps, (out_w, out_h))
-    if not writer.isOpened():
+    engine = None
+    obj_detector = None
+    try:
+        engine = GazeEngine(config=cfg)
+        obj_detector = SceneObjectDetector() if cfg.enable_objects else None
+        writer = _VideoEncoder(output_path, input_path, out_w, out_h, fps)
+    except Exception:
         cap.release()
-        raise RuntimeError("Failed to initialize video writer.")
-
-    engine = GazeEngine(config=cfg)
-    obj_detector = SceneObjectDetector() if cfg.enable_objects else None
+        if engine is not None:
+            engine.close()
+        if obj_detector is not None:
+            obj_detector.close()
+        raise
     analytics = SessionAnalytics(width=out_w, height=out_h, min_fixation_ms=250)
     t_start = time.time()
 
@@ -121,7 +123,7 @@ def process_video(
     timeline: List[Dict[str, Any]] = []
     # Keep high-resolution curve points (~15 Hz, capped at ~600 points) + 10 filmstrip thumbnails
     est_total = max(1, total_frames)
-    timeline_stride = max(1, int(round(fps / 15.0)))
+    timeline_stride = max(1, int(round(fps / 15.0)), math.ceil(est_total / 18000))
     filmstrip_stride = max(1, est_total // 10)
     filmstrip: List[str] = []
 
@@ -129,6 +131,7 @@ def process_video(
     faces_detected_frames = 0
     person_hit_frames = 0
 
+    completed = False
     try:
         while True:
             ok, frame = cap.read()
@@ -150,9 +153,9 @@ def process_video(
             t_sec = frame_idx / fps
             timestamp_ms = int(round(t_sec * 1000.0))
             faces = engine.process_frame(frame, timestamp_ms)
-            objects = obj_detector.detect(frame) if obj_detector else []
+            objects = obj_detector.detect(frame) if obj_detector and faces else []
             if objects and faces:
-                associate_gaze_with_objects(faces, objects)
+                associate_gaze_with_objects(faces, objects, out_w, out_h)
 
             analytics.record_frame(frame_idx, t_sec, faces, record_event=True)
 
@@ -183,7 +186,7 @@ def process_video(
                                 "yaw": f.yaw_deg,
                                 "pitch": f.pitch_deg,
                                 "zone": f.target.zone if f.target else "NONE",
-                                "hit": bool(f.target and f.target.is_person_hit),
+                                "hit": bool(f.target and (f.target.is_person_hit or f.target.is_object_hit)),
                                 "dist_cm": f.target.distance_to_face_cm if f.target else None,
                                 "eye_crop": [
                                     round(f.eye_crop_box[0] / out_w, 4),
@@ -200,24 +203,15 @@ def process_video(
             frame_idx += 1
             if progress_cb and (frame_idx % 5 == 0 or frame_idx == total_frames):
                 progress_cb(frame_idx, max(total_frames, frame_idx), "analyzing")
+        completed = True
     finally:
         cap.release()
-        writer.release()
         engine.close()
         if obj_detector is not None:
             obj_detector.close()
-
-    if progress_cb:
-        progress_cb(frame_idx, max(total_frames, frame_idx), "encoding")
-
-    try:
-        _reencode_h264_with_audio(raw_temp_path, input_path, output_path)
-    finally:
-        if os.path.isfile(raw_temp_path):
-            try:
-                os.remove(raw_temp_path)
-            except OSError:
-                pass
+        if completed and progress_cb:
+            progress_cb(frame_idx, max(total_frames, frame_idx), "encoding")
+        writer.finish(completed)
 
     elapsed = round(time.time() - t_start, 2)
     duration_sec = round(frame_idx / fps, 2) if fps > 0 else 0.0

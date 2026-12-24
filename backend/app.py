@@ -7,6 +7,7 @@ live progress polling, streaming playback, and MP4 downloads.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import threading
 import uuid
@@ -102,6 +103,7 @@ async def analyze_video(
     max_faces: int = Form(10),
     smoothing: float = Form(0.55),
     eye_sensitivity: float = Form(1.15),
+    inference_fps: float = Form(20.0),
     glow_intensity: float = Form(0.9),
     max_dimension: int = Form(1280),
     beam_style: str = Form("astra"),
@@ -130,6 +132,7 @@ async def analyze_video(
         shutil.copyfileobj(file.file, dst)
 
     cfg = GazeConfig(
+        inference_fps=max(0.0, min(60.0, inference_fps)),
         max_faces=max(1, min(12, max_faces)),
         smoothing=max(0.0, min(0.9, smoothing)),
         eye_sensitivity=max(0.3, min(2.0, eye_sensitivity)),
@@ -240,6 +243,8 @@ def youtube_live_stream(
     show_hud: bool = Query(True),
     show_depth_rings: bool = Query(False),
     show_reticle: bool = Query(True),
+    enable_objects: bool = Query(False),
+    show_heatmap: bool = Query(False),
 ):
     if not is_youtube_url(url):
         raise HTTPException(status_code=400, detail="Invalid YouTube URL.")
@@ -267,13 +272,23 @@ def youtube_live_stream(
             max_width=854,
             target_fps=15,
         )
+        # The generator performs extraction and decoding lazily. Obtain the
+        # first frame before sending HTTP headers so failures return JSON.
+        first = next(gen)
+        def frames():
+            try:
+                yield first
+                yield from gen
+            finally:
+                gen.close()
         return StreamingResponse(
-            gen,
+            frames(),
             media_type="multipart/x-mixed-replace; boundary=frame",
             headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Live stream failed: {exc}")
+        detail = re.sub(r"https?://\S+", "[URL]", str(exc))
+        raise HTTPException(status_code=502, detail=f"Live stream failed: {detail[:500]}")
 
 
 def _run_youtube_job(
@@ -350,6 +365,7 @@ async def analyze_youtube(
     max_faces: int = Form(10),
     smoothing: float = Form(0.55),
     eye_sensitivity: float = Form(1.15),
+    inference_fps: float = Form(20.0),
     glow_intensity: float = Form(0.9),
     max_dimension: int = Form(720),
     beam_style: str = Form("astra"),
@@ -371,6 +387,7 @@ async def analyze_youtube(
     output_path = os.path.join(OUTPUT_DIR, f"{job_id}_youtube_gaze3d.mp4")
 
     cfg = GazeConfig(
+        inference_fps=max(0.0, min(60.0, inference_fps)),
         max_faces=max(1, min(12, max_faces)),
         smoothing=max(0.0, min(0.9, smoothing)),
         eye_sensitivity=max(0.3, min(2.0, eye_sensitivity)),
@@ -450,6 +467,8 @@ def serve_object_detector_model():
 def health():
     return {"status": "ok"}
 
+
+app.mount("/assets/vision", StaticFiles(directory=os.path.join(BASE_DIR, "extension", "vendor")), name="vision")
 
 if os.path.isdir(FRONTEND_DIR):
     app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")

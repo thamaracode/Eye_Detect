@@ -263,6 +263,9 @@
               <div class="astra-card astra-chart-card">
                 <div class="astra-card-head">
                   <span class="astra-card-title">Eye movement</span>
+                  <select id="inspectorSubject" class="inspector-subject" aria-label="Eye movement subject">
+                    <option value="auto">Auto subject</option>
+                  </select>
                   <div class="astra-legend">
                     <span class="leg-item"><i class="leg-dot blue"></i> Horizontal</span>
                     <span class="leg-item"><i class="leg-dot orange"></i> Vertical</span>
@@ -392,6 +395,17 @@
             <option value="1080">1080p (Balanced)</option>
             <option value="1280" selected>1280p (Sharp Default)</option>
             <option value="1920">1920p (Full HD)</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label" for="analysisRate">
+            <span>Export Analysis Rate</span>
+          </label>
+          <select id="analysisRate" class="select-input">
+            <option value="20" selected>Adaptive · 20 Hz</option>
+            <option value="30">Adaptive · 30 Hz</option>
+            <option value="0">Every frame</option>
           </select>
         </div>
 

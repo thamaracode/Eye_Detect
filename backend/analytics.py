@@ -115,7 +115,7 @@ class SessionAnalytics:
                         "pitch_deg": f.pitch_deg,
                         "gaze_3d": [round(v, 4) for v in f.gaze_3d],
                         "target": zone,
-                        "is_locked": bool(f.target and f.target.is_person_hit),
+                        "is_locked": bool(f.target and (f.target.is_person_hit or f.target.is_object_hit)),
                         "hit_x": round(hit_x, 1) if hit_x is not None else None,
                         "hit_y": round(hit_y, 1) if hit_y is not None else None,
                         "distance_cm": f.target.distance_to_face_cm if f.target else None,

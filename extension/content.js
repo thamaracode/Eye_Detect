@@ -9,18 +9,33 @@
   window.__GAZE3D_EXT_LOADED__ = true;
 
   const AVG_IOD_CM = 6.3;
+  const isStudio = typeof location !== "undefined" && location.protocol === "chrome-extension:" &&
+    location.pathname.endsWith("/studio.html");
+  let studioCalibration = null;
+  let studioQuiet = false;
 
   const DEFAULT_SETTINGS = {
     enabled: true,
     maxFaces: 6,
     smoothing: 0.35,
-    eyeSensitivity: 1.6,
+    eyeSensitivity: 1.2,
     glowIntensity: 0.9,
+    beamStyle: "astra",
     showAllFaces: true,
     showDepthRings: true,
     showReticle: true,
     showHud: true,
-    showEyeInset: false,
+    showEyeInset: true,
+    showMovementChart: true,
+    showHeatmap: false,
+    anatomyEnabled: false,
+    anatomyLayer: "reveal",
+    anatomyOpacity: 0.95,
+    anatomyAppearance: "white",
+    anatomyReveal: 0.5,
+    anatomyAnimate: true,
+    anatomyFocus: "body",
+    showGaze: true,
   };
 
   let settings = { ...DEFAULT_SETTINGS };
@@ -28,15 +43,43 @@
   // Persistent Port to background worker
   let port = null;
   let reqSeq = 0;
+  let pendingReqId = 0;
+  let videoGeneration = 0;
 
   function ensurePort() {
     if (port) return port;
     try {
       port = chrome.runtime.connect({ name: "gaze3d-content" });
       port.onMessage.addListener((res) => {
+        if (!res || res.generation !== videoGeneration || res.reqId !== pendingReqId) return;
         detectInFlight = false;
-        if (!res || !res.ok) return;
+        if (!res.ok) {
+          detectionError = res.error || "Detector unavailable";
+          if (isStudio) window.dispatchEvent(new CustomEvent("gaze3d-studio-error", { detail: "Detector unavailable · retrying" }));
+          lastVideoTime = -1;
+          blockedRetryAt = performance.now() + 1500;
+          return;
+        }
+        const receivedAt = performance.now();
+        const elapsed = receivedAt - lastDetectAt;
+        if (elapsed > 0 && elapsed < 1000) {
+          detectLatency = detectLatency ? 0.8 * detectLatency + 0.2 * elapsed : elapsed;
+          latencySamples++;
+          if (latencySamples >= 8 && receivedAt - lastResolutionChange > 4000) {
+            const desired = detectLatency < 65 ? 960 : detectLatency < 125 ? 800 : detectLatency < 220 ? 640 : 512;
+            if (desired !== captureWidth) {
+              captureWidth = desired;
+              lastResolutionChange = receivedAt;
+            }
+          }
+        }
+        detectionError = "";
         if (res.backend) backendLabel = res.backend;
+        if (settings.anatomyEnabled) {
+          anatomyTracks.update(res.poses, res.worldPoses, res.anatomyHeads, receivedAt, res.anatomyMasks);
+          anatomySteps = 3;
+          anatomyPoseError = res.anatomyError || "";
+        }
         if (overlayCanvas && overlayCanvas.width > 0) {
           ingestDetections(res.faces || [], overlayCanvas.width, overlayCanvas.height, performance.now());
         }
@@ -44,6 +87,8 @@
       port.onDisconnect.addListener(() => {
         port = null;
         detectInFlight = false;
+        lastVideoTime = -1;
+        detectionError = "Detector disconnected";
       });
     } catch {
       port = null;
@@ -59,14 +104,194 @@
   let rafId = null;
   let detectInFlight = false;
   let lastDetectAt = 0;
+  let detectLatency = 0;
+  let latencySamples = 0;
+  let captureWidth = 800;
+  let lastResolutionChange = -Infinity;
   let lastFrameTs = 0;
   let lastVideoTime = -1;
   let corsBlocked = false;
+  let detectionError = "";
   let backendLabel = "GPU";
+  let lastScanAt = -Infinity;
+  let blockedRetryAt = 0;
+  let activeSourceRect = [0, 0, 1, 1];
+  let sourceKey = "";
+  const anatomyTracks = new AnatomyTracks();
+  let anatomyRenderer = null;
+  let anatomyDrawAt = 0, anatomyError = "", anatomyPoseError = "", anatomyAnimStart = null;
+  let anatomyWidth = 0, anatomyHeight = 0, anatomySteps = 0, anatomyStyleKey = "";
+
+  function drawAnatomy(ctx, w, h) {
+    if (!settings.anatomyEnabled) return;
+    if (!anatomyRenderer && !anatomyError) {
+      try {
+        anatomyRenderer = new Anatomy.AnatomyRenderer(chrome.runtime.getURL("anatomy/"));
+        anatomyRenderer.ready.catch(err => { anatomyError = String(err); });
+      } catch (err) { anatomyError = String(err); }
+    }
+    const now = performance.now();
+    function badge(text) {
+      if (!settings.showHud) return;
+      ctx.save();
+      ctx.font = "600 12px system-ui";
+      const width = Math.min(w-16, ctx.measureText(text).width + 20);
+      ctx.fillStyle = "rgba(10, 18, 28, .85)";
+      ctx.fillRect(8, 8, Math.max(0,width), 25);
+      ctx.fillStyle = "#d0f1ff";
+      ctx.fillText(text, 18, 25, Math.max(1,width-16));
+      ctx.restore();
+    }
+    if (anatomyError || anatomyPoseError) { badge("ANATOMY · unavailable"); return; }
+    if (!anatomyRenderer?.loaded) { badge("ANATOMY · loading"); return; }
+    const people=anatomyTracks.tracks;
+    if (!people.length) { badge("ANATOMY · waiting for visible people"); return; }
+    if (!activeVideo?.paused && people.every(p => now-p.seen > 800)) return;
+    const scale = Math.min(1, 1280 / Math.max(w, h));
+    const rw = Math.max(1, Math.round(w * scale)), rh = Math.max(1, Math.round(h * scale));
+    const revealMode=settings.anatomyLayer === "reveal";
+    const animated=revealMode && settings.anatomyAnimate;
+    if (animated && anatomyAnimStart === null) anatomyAnimStart=now;
+    if (!animated) anatomyAnimStart=null;
+    const reveal=animated ? .5-.5*Math.cos((now-anatomyAnimStart)*Math.PI*2/7000) : Number(settings.anatomyReveal);
+    const styleKey = [settings.anatomyLayer, settings.anatomyAppearance, settings.anatomyFocus, animated,
+      revealMode ? settings.anatomyReveal : "", (w/h).toFixed(4)].join(":");
+    const resized = rw !== anatomyWidth || rh !== anatomyHeight || styleKey !== anatomyStyleKey;
+    if (resized || ((anatomySteps > 0 || animated) && now - anatomyDrawAt >= 33)) {
+      const layers = {inside:["skeleton","organs"], skeleton:["skeleton"], reveal:["skeleton","deep","surface","eyes"],
+        organs:["organs"], muscles:["surface","eyes"], deep:["deep","eyes"], all:["skeleton","organs","surface","eyes"]};
+      const samples=anatomyTracks.sample(now,Boolean(activeVideo?.paused));
+      if (!samples.length) return;
+      samples.forEach((p,i) => {
+        anatomyRenderer.render(rw,rh,Anatomy.liveProjection(w/h),Anatomy.fitPose(p.pose,w/h,p.head,p.world),
+          {layers:layers[settings.anatomyLayer] || layers.inside,clear:i===0,
+            appearance:settings.anatomyAppearance,xray:settings.anatomyAppearance === "blue",
+            mask:p.mask, maskOffset:p.mask ? [p.pose[0].x-p.mask.x,p.pose[0].y-p.mask.y] : null,
+            headOnly:settings.anatomyFocus === "head",reveal:revealMode ? Math.max(0,Math.min(1,reveal)) : -1});
+      });
+      anatomyDrawAt = now; anatomyWidth = rw; anatomyHeight = rh;
+      anatomyStyleKey = styleKey;
+      anatomySteps = Math.max(0, anatomySteps - 1);
+    }
+    ctx.save();
+    ctx.globalAlpha = Math.max(.1, Math.min(1, Number(settings.anatomyOpacity) || .78));
+    ctx.drawImage(anatomyRenderer.canvas, 0, 0, w, h);
+    ctx.restore();
+  }
+  const history = new GazeHistory();
+  const heatW = 64, heatH = 36;
+  const heat = new Float32Array(heatW * heatH);
+  let heatCanvas = null, heatCtx = null, heatReady = false;
 
   // Smoothly interpolated per-person tracks (zero snapping / zero breaking on brief misses!)
   const tracks = new Map();
   let nextTrackId = 1;
+
+  function resetTracking() {
+    videoGeneration++;
+    anatomyAnimStart = null;
+    detectInFlight = false;
+    pendingReqId = 0;
+    tracks.clear();
+    anatomyTracks.clear();
+    anatomySteps = 0;
+    history.reset();
+    if (isStudio) {
+      history.select(null);
+      window.dispatchEvent(new CustomEvent("gaze3d-studio-state-reset"));
+    }
+    nextTrackId = 1;
+    lastVideoTime = -1;
+    blockedRetryAt = 0;
+    detectionError = "";
+  }
+
+  function onVideoSeeking(event) {
+    if (event?.type === "loadedmetadata") clearHeatmap();
+    resetTracking();
+  }
+
+  function calibratedGaze(gaze) {
+    if (!studioCalibration || !activeVideo?.srcObject) return gaze.slice();
+    const [x, y, z] = gaze;
+    const yaw = Math.atan2(x, Math.max(Math.abs(z), 1e-4)) * 180 / Math.PI;
+    const pitch = Math.asin(Math.max(-1, Math.min(1, y))) * 180 / Math.PI;
+    const cy = (yaw * studioCalibration.yawGain + studioCalibration.yawOffset) * Math.PI / 180;
+    const cp = (pitch * studioCalibration.pitchGain + studioCalibration.pitchOffset) * Math.PI / 180;
+    return [Math.sin(cy) * Math.cos(cp), Math.sin(cp), Math.cos(cy) * Math.cos(cp)];
+  }
+
+  function filterGaze(track, raw, now) {
+    const next = calibratedGaze(raw);
+    const dt = Math.max(0.016, Math.min(0.2, (now - track.lastReliableMs) / 1000));
+    const dot = Math.max(-1, Math.min(1, next.reduce((sum, v, i) => sum + v * track.tGaze[i], 0)));
+    const speed = Math.acos(dot) * 180 / Math.PI / dt;
+    const smoothing = Math.max(0, Math.min(0.88, settings.smoothing));
+    const cutoff = 8 + 16 * (1 - smoothing) + Math.min(45, speed * 0.12);
+    const alpha = 1 - Math.exp(-cutoff * dt);
+    const v = track.tGaze.map((old, i) => old + alpha * (next[i] - old));
+    const norm = Math.hypot(...v) || 1;
+    return v.map((x) => x / norm);
+  }
+
+  function gazeIsFresh(track, now) {
+    const windowMs = Math.max(130, Math.min(350, 55 + detectLatency * 2.5));
+    const pausedAndReliable = activeVideo?.paused && track.quality >= 0.22;
+    return track.blink <= 0.55 && Number.isFinite(track.lastReliableMs) &&
+      (pausedAndReliable || now - track.lastReliableMs < windowMs);
+  }
+
+  if (isStudio) {
+    window.addEventListener("gaze3d-studio-select", (event) => {
+      const id = event.detail;
+      history.select(Number.isInteger(id) && id > 0 ? id : null);
+    });
+    window.addEventListener("gaze3d-studio-calibration", (event) => {
+      studioCalibration = event.detail || null;
+      resetTracking();
+    });
+    window.addEventListener("gaze3d-studio-reset", resetTracking);
+    window.addEventListener("gaze3d-studio-quiet", (event) => { studioQuiet = Boolean(event.detail); });
+    window.addEventListener("gaze3d-studio-clear-heatmap", clearHeatmap);
+  }
+
+  function clearHeatmap() {
+    heat.fill(0);
+    heatReady = false;
+  }
+
+  function addHeat(faces, w, h) {
+    for (const face of faces) {
+      if (face.blink > 0.55 || !face.target) continue;
+      const [x, y] = face.target.hit;
+      const gx = Math.round(x / w * (heatW - 1)), gy = Math.round(y / h * (heatH - 1));
+      if (gx < 0 || gy < 0 || gx >= heatW || gy >= heatH) continue;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const px = gx + dx, py = gy + dy;
+        if (px >= 0 && py >= 0 && px < heatW && py < heatH) {
+          heat[py * heatW + px] += Math.exp(-(dx * dx + dy * dy) / 2);
+          heatReady = true;
+        }
+      }
+    }
+    if (!heatReady) return;
+    if (!heatCanvas) {
+      heatCanvas = document.createElement("canvas");
+      heatCanvas.width = heatW; heatCanvas.height = heatH;
+      heatCtx = heatCanvas.getContext("2d");
+    }
+    const max = Math.max(...heat);
+    const image = heatCtx.createImageData(heatW, heatH);
+    for (let i = 0; i < heat.length; i++) {
+      const v = Math.min(1, heat[i] / max);
+      if (v < 0.06) continue;
+      image.data[i * 4] = Math.min(255, Math.round(v * 510));
+      image.data[i * 4 + 1] = Math.max(0, Math.round((v - 0.35) * 390));
+      image.data[i * 4 + 2] = Math.max(0, Math.round(155 - v * 145));
+      image.data[i * 4 + 3] = Math.round(v * 155);
+    }
+    heatCtx.putImageData(image, 0, 0);
+  }
 
   function ensureOverlay() {
     if (!overlayCanvas) {
@@ -100,8 +325,6 @@
     }
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    const elemRatio = rect.width / rect.height;
-    const vidRatio = vw / vh;
     const style = window.getComputedStyle(video);
     const fit = style.objectFit || "contain";
 
@@ -110,16 +333,26 @@
     let width = rect.width;
     let height = rect.height;
 
+    let source = [0, 0, 1, 1];
+    const position = (value) => {
+      if (value === "left" || value === "top") return 0;
+      if (value === "right" || value === "bottom") return 1;
+      const n = parseFloat(value);
+      return value?.endsWith("%") && Number.isFinite(n) ? Math.max(0, Math.min(1, n / 100)) : 0.5;
+    };
+    const [posX, posY] = (style.objectPosition || "50% 50%").split(/\s+/).map(position);
     if (fit === "contain" || fit === "scale-down") {
-      if (vidRatio > elemRatio) {
-        height = rect.width / vidRatio;
-        top = rect.top + (rect.height - height) * 0.5;
-      } else {
-        width = rect.height * vidRatio;
-        left = rect.left + (rect.width - width) * 0.5;
-      }
+      const scale = Math.min(rect.width / vw, rect.height / vh, fit === "scale-down" ? 1 : Infinity);
+      width = vw * scale;
+      height = vh * scale;
+      left += (rect.width - width) * (posX ?? 0.5);
+      top += (rect.height - height) * (posY ?? 0.5);
+    } else if (fit === "cover") {
+      const scale = Math.max(rect.width / vw, rect.height / vh);
+      const sw = rect.width / (vw * scale), sh = rect.height / (vh * scale);
+      source = [(1 - sw) * (posX ?? 0.5), (1 - sh) * (posY ?? 0.5), sw, sh];
     }
-    return { left, top, width, height };
+    return { left, top, width, height, source };
   }
 
   function findBestVideo() {
@@ -149,41 +382,60 @@
   }
 
   function ingestDetections(rawFaces, w, h, nowMs) {
-    const seen = new Set();
+    const matches = new Map(), used = new Set(), candidates = [];
+    const trackTimeout = Math.max(280, Math.min(650, detectLatency * 3));
+    for (let i = 0; i < rawFaces.length; i++) {
+      const rf = rawFaces[i];
+      const x = (rf.x1 + rf.x2) * w / 2, y = (rf.y1 + rf.y2) * h / 2;
+      const area = Math.max(1, (rf.x2 - rf.x1) * w * (rf.y2 - rf.y1) * h);
+      const iod = Math.hypot((rf.lx - rf.rx) * w, (rf.ly - rf.ry) * h);
+      for (const [id, st] of tracks) {
+        if (nowMs - st.lastSeenMs > trackTimeout) continue;
+        const oldArea = Math.max(1, (st.tBbox[2] - st.tBbox[0]) * (st.tBbox[3] - st.tBbox[1]));
+        const ratio = area / oldArea;
+        const distance = Math.hypot(x - st.tFcx, y - st.tFcy);
+        const scale = Math.max(16, (iod + st.iod) / 2);
+        const limit = Math.max(24, Math.min(Math.hypot(w, h) * 0.12, scale * 2.2));
+        if (ratio < 0.35 || ratio > 2.85 || distance > limit) continue;
+        candidates.push({ i, id, cost: distance / scale + 0.55 * Math.abs(Math.log(ratio)) });
+      }
+    }
+    // Assign the strongest matches first so detector ordering cannot steal a nearby track.
+    candidates.sort((a, b) => a.cost - b.cost);
+    for (const { i, id } of candidates) {
+      if (!matches.has(i) && !used.has(id)) { matches.set(i, id); used.add(id); }
+    }
 
-    for (const rf of rawFaces) {
+    for (const [index, rf] of rawFaces.entries()) {
       const lx = rf.lx * w, ly = rf.ly * h;
       const rx = rf.rx * w, ry = rf.ry * h;
       const x1 = rf.x1 * w, y1 = rf.y1 * h, x2 = rf.x2 * w, y2 = rf.y2 * h;
       const fcx = 0.5 * (x1 + x2), fcy = 0.5 * (y1 + y2);
       const iod = Math.max(12, Math.hypot(lx - rx, ly - ry));
 
-      // Match nearest existing track
-      let bestId = null;
-      let bestDist = Infinity;
-      const maxDist = Math.max(iod * 3.0, 110);
-      for (const [tid, st] of tracks.entries()) {
-        if (seen.has(tid)) continue;
-        const d = Math.hypot(fcx - st.tFcx, fcy - st.tFcy);
-        if (d < maxDist && d < bestDist) {
-          bestDist = d;
-          bestId = tid;
-        }
-      }
+      const bestId = matches.get(index) ?? null;
 
       if (bestId !== null) {
         const st = tracks.get(bestId);
         st.tLeft = [lx, ly];
         st.tRight = [rx, ry];
-        st.tGaze = rf.gaze.slice();
+        st.quality = rf.quality ?? 1;
+        if ((rf.blink ?? 0) <= 0.55 && st.quality >= 0.22) {
+          st.tRawGaze = rf.gaze.slice();
+          st.tGaze = Number.isFinite(st.lastReliableMs) && nowMs - st.lastReliableMs < 500
+            ? filterGaze(st, rf.gaze, nowMs) : calibratedGaze(rf.gaze);
+          st.lastReliableMs = nowMs;
+        }
+        st.blink = rf.blink ?? 0;
         st.tBbox = [x1, y1, x2, y2];
         st.tFcx = fcx;
         st.tFcy = fcy;
         st.iod = iod;
         st.visL = rf.visL ?? 1;
         st.visR = rf.visR ?? 1;
+        st.eyeWeightL = rf.eyeWeightL ?? st.visL;
+        st.eyeWeightR = rf.eyeWeightR ?? st.visR;
         st.lastSeenMs = nowMs;
-        seen.add(bestId);
       } else {
         const tid = nextTrackId++;
         tracks.set(tid, {
@@ -191,38 +443,74 @@
           // Rendered (interpolated) state
           left: [lx, ly],
           right: [rx, ry],
-          gaze: rf.gaze.slice(),
+          gaze: calibratedGaze(rf.gaze),
           bbox: [x1, y1, x2, y2],
           fcx,
           fcy,
           // Target (latest detected) state
           tLeft: [lx, ly],
           tRight: [rx, ry],
-          tGaze: rf.gaze.slice(),
+          tGaze: calibratedGaze(rf.gaze),
+          tRawGaze: rf.gaze.slice(),
           tBbox: [x1, y1, x2, y2],
           tFcx: fcx,
           tFcy: fcy,
           iod,
           visL: rf.visL ?? 1,
           visR: rf.visR ?? 1,
+          eyeWeightL: rf.eyeWeightL ?? rf.visL ?? 1,
+          eyeWeightR: rf.eyeWeightR ?? rf.visR ?? 1,
+          blink: rf.blink ?? 0,
+          quality: rf.quality ?? 1,
+          lastReliableMs: (rf.blink ?? 0) <= 0.55 && (rf.quality ?? 1) >= 0.22 ? nowMs : -Infinity,
           lastSeenMs: nowMs,
         });
-        seen.add(tid);
       }
     }
 
-    // Expire tracks not seen for > 280ms (grace period prevents blink/cut flicker!)
+    // Expire stale tracks after a short grace period.
     for (const [tid, st] of tracks.entries()) {
-      if (nowMs - st.lastSeenMs > 280) {
+      if (nowMs - st.lastSeenMs > trackTimeout) {
         tracks.delete(tid);
       }
+    }
+    history.update(tracks, nowMs);
+    if (!isStudio && !settings.showHeatmap) return;
+    const measured = [...tracks.values()].filter((t) => t.lastSeenMs === nowMs).map((t) => ({
+      id: t.id, blink: t.blink, gazeValid: gazeIsFresh(t, nowMs),
+      eyeMid: [(t.tLeft[0] + t.tRight[0]) / 2, (t.tLeft[1] + t.tRight[1]) / 2],
+      gaze: t.tGaze, bbox: t.tBbox, faceCenter: [t.tFcx, t.tFcy], iod: t.iod, cmPerPx: AVG_IOD_CM / t.iod,
+      yawDeg: Math.atan2(t.tGaze[0], Math.max(Math.abs(t.tGaze[2]), 1e-4)) * 180 / Math.PI,
+      pitchDeg: Math.asin(Math.max(-1, Math.min(1, t.tGaze[1]))) * 180 / Math.PI,
+    }));
+    raycastTargets(measured, w, h);
+    for (const face of measured) if (!face.gazeValid) face.target = null;
+    if (settings.showHeatmap) addHeat(measured, w, h);
+    if (isStudio) {
+      const faces = [...tracks.values()].filter((t) => t.lastSeenMs === nowMs).map((t) => {
+        const [lx, ly] = t.tLeft, [rx, ry] = t.tRight;
+        const mx = (lx + rx) / 2, my = (ly + ry) / 2;
+        const hw = Math.max(t.iod * 1.15, 42), hh = hw * 0.56;
+        const angles = (g) => [Math.atan2(g[0], Math.max(Math.abs(g[2]), 1e-4)) * 180 / Math.PI,
+          Math.asin(Math.max(-1, Math.min(1, g[1]))) * 180 / Math.PI];
+        const target = measured.find((f) => f.id === t.id)?.target;
+        return { id: t.id, angles: angles(t.tGaze), rawAngles: angles(t.tRawGaze), gaze: t.tGaze.slice(),
+          target: target ? { zone: target.zone, isPerson: target.isPerson, isCam: target.isCam } : null,
+          blink: t.blink, quality: t.quality, gazeValid: gazeIsFresh(t, nowMs),
+          bbox: [t.tBbox[0] / w, t.tBbox[1] / h, t.tBbox[2] / w, t.tBbox[3] / h],
+          crop: [Math.max(0, mx - hw) / w, Math.max(0, my - hh) / h,
+            Math.min(w, mx + hw) / w, Math.min(h, my + hh) / h] };
+      });
+      window.dispatchEvent(new CustomEvent("gaze3d-studio-data", { detail: {
+        faces, primaryId: history.primaryId, samples: history.samples.slice(), backend: backendLabel,
+      } }));
     }
   }
 
   function stepInterpolatedFaces(w, h, dtSec) {
     // Exponential smoothing factor independent of monitor refresh rate (60Hz/120Hz/144Hz)
     const s = Math.max(0.0, Math.min(0.88, settings.smoothing));
-    const speedGaze = 24.0 * (1.0 - s * 0.78); // fast & snappy on eye darts!
+    const speedGaze = 48;
     const speedPos = 28.0 * (1.0 - s * 0.65);
     const aG = 1.0 - Math.exp(-speedGaze * dtSec);
     const aP = 1.0 - Math.exp(-speedPos * dtSec);
@@ -261,6 +549,11 @@
         eyeMid: [midX, midY],
         visL: st.visL,
         visR: st.visR,
+        eyeWeightL: st.eyeWeightL,
+        eyeWeightR: st.eyeWeightR,
+        blink: st.blink,
+        gazeValid: gazeIsFresh(st, performance.now()),
+        quality: st.quality,
         faceCenter: [st.fcx, st.fcy],
         bbox: st.bbox,
         iod: st.iod,
@@ -283,21 +576,30 @@
     return faces;
   }
 
+  function rayToEdge(x, y, ux, uy, w, h) {
+    const tx = ux > 1e-5 ? (w - x) / ux : ux < -1e-5 ? -x / ux : Infinity;
+    const ty = uy > 1e-5 ? (h - y) / uy : uy < -1e-5 ? -y / uy : Infinity;
+    const length = Math.max(0, Math.min(tx, ty, Math.hypot(w, h)));
+    return [x + ux * length, y + uy * length];
+  }
+
   function raycastTargets(faces, w, h) {
-    const diag = Math.hypot(w, h);
     for (const p of faces) {
       const [ox, oy] = p.eyeMid;
       const [gx, gy, gz] = p.gaze;
-      const dx = gx, dy = -gy;
+      const focal = 0.9 * Math.max(w, h);
+      const dx = gx + (ox - w * 0.5) / focal * gz;
+      const dy = -gy + (oy - h * 0.5) / focal * gz;
       const d2d = Math.hypot(dx, dy);
 
-      if (d2d < 0.09 && gz > 0.985) {
-        const ux = d2d > 1e-4 ? dx / d2d : 0;
-        const uy = d2d > 1e-4 ? dy / d2d : 0.15;
-        const len = Math.max(p.iod * 2.4, Math.min(w, h) * 0.15);
-        p.target = { zone: "CAMERA LOCK", hit: [ox + ux * len, oy + uy * len], distCm: null, isPerson: false, isCam: true };
+      const camX = -(ox - w * 0.5) / focal, camY = (oy - h * 0.5) / focal;
+      const alignment = (gx * camX + gy * camY + gz) / Math.hypot(camX, camY, 1);
+      if (alignment > Math.cos(5 * Math.PI / 180)) {
+        // A camera-directed gaze has no reliable direction across the image.
+        p.target = { zone: "CAMERA LOCK", hit: [ox, oy], distCm: null, isPerson: false, isCam: true };
         continue;
       }
+      if (d2d < 1e-4) { p.target = null; continue; }
 
       const ux = d2d >= 1e-5 ? dx / d2d : 0;
       const uy = d2d >= 1e-5 ? dy / d2d : 0;
@@ -314,15 +616,16 @@
 
         const px = ox + tF * ux, py = oy + tF * uy;
         const perp = Math.hypot(px - fcx, py - fcy);
-        if (perp <= Math.max(fw, fh) * 0.68 && tF < bestT) {
+        const faceDistance = Math.hypot((px - fcx) / (fw * 0.5), (py - fcy) / (fh * 0.5));
+        if (faceDistance <= 1 && tF < bestT) {
           bestT = tF;
           bestHit = { zone: `P${o.id} FACE HIT`, hit: [px, py], distCm: perp * o.cmPerPx, isPerson: true, isCam: false };
           continue;
         }
 
         const ubTop = fy2 - fh * 0.05;
-        const ubBot = Math.min(h, fy2 + fh * 2.5);
-        const ubHalfW = fw * 1.35;
+        const ubBot = Math.min(h, fy2 + fh * 1.7);
+        const ubHalfW = fw * 0.85;
         const tUb = (fcx - ox) * ux + (0.5 * (ubTop + ubBot) - oy) * uy;
         if (tUb <= p.iod * 0.6) continue;
         for (const frac of [0.85, 0.92, 1.0, 1.08, 1.15]) {
@@ -345,12 +648,10 @@
       if (bestHit) {
         p.target = bestHit;
       } else {
-        const fore = Math.max(0.28, Math.min(1.0, d2d * 1.4));
-        const len = diag * 0.95 * fore;
         const hDir = p.yawDeg > 10 ? "RIGHT" : p.yawDeg < -10 ? "LEFT" : "";
         const vDir = p.pitchDeg > 10 ? "UP" : p.pitchDeg < -10 ? "DOWN" : "";
         const zone = (hDir || vDir) ? `LOOKING ${[vDir, hDir].filter(Boolean).join(" ")}` : "FORWARD";
-        p.target = { zone, hit: [ox + ux * len, oy + uy * len], distCm: null, isPerson: false, isCam: false };
+        p.target = { zone, hit: rayToEdge(ox, oy, ux, uy, w, h), distCm: null, isPerson: false, isCam: false, isBoundary: true };
       }
     }
   }
@@ -359,6 +660,14 @@
     const ctx = overlayCtx;
     const scale = Math.max(0.55, Math.min(1.5, Math.min(w, h) / 720));
     ctx.clearRect(0, 0, w, h);
+    drawAnatomy(ctx, w, h);
+    if (!settings.showGaze) return;
+    if (settings.showHeatmap && heatReady && heatCanvas) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(heatCanvas, 0, 0, w, h);
+      ctx.restore();
+    }
 
     if (corsBlocked) {
       if (settings.showHud) {
@@ -378,14 +687,11 @@
       return;
     }
 
-    const active = settings.showAllFaces
-      ? faces
-      : faces.length
-        ? [faces.reduce((a, b) => ((b.target?.isPerson ? 1 : 0) > (a.target?.isPerson ? 1 : 0) || b.iod > a.iod ? b : a))]
-        : [];
+    const active = settings.showAllFaces ? faces : faces.length
+      ? [faces.find((f) => f.id === history.primaryId) || faces[0]] : [];
 
     for (const f of active) {
-      if (!f.target) continue;
+      if (!f.target || !f.gazeValid) continue;
       const isGold = f.target.isPerson;
       const isGreen = f.target.isCam;
       const core = isGold ? "#ffe4a5" : isGreen ? "#c8ffdc" : "#cdf5ff";
@@ -396,9 +702,23 @@
       const [rx, ry] = f.rightEye;
       const [mx, my] = f.eyeMid;
       const [tx, ty] = f.target.hit;
+      if (isGreen) {
+        const [ex, ey] = eyeAnchor(f, w / 2, h / 2);
+        drawEyeMarker(ctx, ex, ey, scale);
+        continue;
+      }
       const dx = tx - mx, dy = ty - my;
       const len = Math.hypot(dx, dy);
       if (len < 6) continue;
+      if (settings.beamStyle === "astra") {
+        const [ex, ey] = eyeAnchor(f, tx, ty);
+        const [endX, endY] = f.target.isBoundary
+          ? rayToEdge(ex, ey, dx / len, dy / len, w, h) : [tx, ty];
+        const vx = endX - ex, vy = endY - ey;
+        const length = Math.hypot(vx, vy);
+        if (length >= 6) drawWhiteSightline(ctx, f, ex, ey, endX, endY, vx, vy, length, scale);
+        continue;
+      }
       const ux = dx / len, uy = dy / len;
       const px = -uy, py = ux;
 
@@ -498,32 +818,22 @@
       ctx.restore();
     }
 
-    if (settings.showEyeInset && active.length > 0 && activeVideo) {
-      try {
-        const primary = active.find((f) => f.target?.isPerson) || active[0];
-        const sx = activeVideo.videoWidth / w;
-        const sy = activeVideo.videoHeight / h;
-        const [cx1, cy1, cx2, cy2] = primary.crop;
-        const pipW = Math.max(115, Math.min(w * 0.22, 195 * scale));
-        const pipH = pipW * 0.56;
-        const m = Math.max(10, 14 * scale);
-        ctx.save();
-        ctx.drawImage(
-          activeVideo,
-          cx1 * sx, cy1 * sy, Math.max(4, (cx2 - cx1) * sx), Math.max(4, (cy2 - cy1) * sy),
-          m, h - m - pipH - 36, pipW, pipH
-        );
-        ctx.strokeStyle = "rgba(215, 225, 238, 0.85)";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(m, h - m - pipH - 36, pipW, pipH);
-        ctx.font = `${Math.round(10 * scale)}px monospace`;
-        ctx.fillStyle = "rgba(235, 242, 250, 0.9)";
-        ctx.fillText(`P${primary.id} EYES`, m + 5, h - m - pipH - 36 + 13 * scale);
-        ctx.restore();
-      } catch {}
+    const primary = faces.find((f) => f.id === history.primaryId) || active[0];
+    if (settings.beamStyle !== "astra" && !isStudio && primary && h >= 220 && w >= 360) {
+      if (settings.showEyeInset && activeVideo) drawEyeInset(ctx, primary, w, h);
+      if (settings.showMovementChart && w >= 520 && history.samples.length) drawMovementChart(ctx, primary.id, w, h);
     }
 
-    if (settings.showHud) {
+    if (settings.showHud && settings.beamStyle === "astra") {
+      const label = faces.length && !faces.some((f) => f.gazeValid) ? "GAZE UNCERTAIN" : "SIMULATED SIGHTLINE";
+      ctx.save();
+      ctx.font = "600 10px monospace";
+      const width = ctx.measureText(label).width + 16;
+      ctx.fillStyle = "rgba(14, 18, 24, 0.72)";
+      ctx.beginPath(); ctx.roundRect(w - width - 10, h - 27, width, 19, 4); ctx.fill();
+      ctx.fillStyle = "#f8faff"; ctx.fillText(label, w - width - 2, h - 14);
+      ctx.restore();
+    } else if (settings.showHud) {
       const m = Math.max(10, 14 * scale);
       const cardW = Math.max(185, Math.min(w * 0.38, 250 * scale));
       const cardH = Math.max(40, 48 * scale);
@@ -544,7 +854,8 @@
         const dist = f.target?.distCm != null ? ` | ${f.target.distCm.toFixed(0)}cm` : "";
         ctx.font = `${Math.round(10 * scale)}px monospace`;
         ctx.fillStyle = "#c8d6e8";
-        ctx.fillText(`Y:${f.yawDeg >= 0 ? "+" : ""}${f.yawDeg.toFixed(1)}° P:${f.pitchDeg >= 0 ? "+" : ""}${f.pitchDeg.toFixed(1)}°${dist}`, m + 9, y1 + 35 * scale);
+        ctx.fillText(f.blink > 0.55 ? "Eyes closed · holding gaze" :
+          `Y:${f.yawDeg >= 0 ? "+" : ""}${f.yawDeg.toFixed(1)}° P:${f.pitchDeg >= 0 ? "+" : ""}${f.pitchDeg.toFixed(1)}°${dist}`, m + 9, y1 + 35 * scale);
         ctx.restore();
       });
 
@@ -566,25 +877,167 @@
     }
   }
 
+  function eyeAnchor(face, tx, ty) {
+    const left = face.visL >= 0.45 && face.eyeWeightL >= 0.22;
+    const right = face.visR >= 0.45 && face.eyeWeightR >= 0.22;
+    if (left && !right) return face.leftEye;
+    if (right && !left) return face.rightEye;
+    if (face.eyeWeightL > face.eyeWeightR * 2) return face.leftEye;
+    if (face.eyeWeightR > face.eyeWeightL * 2) return face.rightEye;
+    const dl = Math.hypot(face.leftEye[0] - tx, face.leftEye[1] - ty);
+    const dr = Math.hypot(face.rightEye[0] - tx, face.rightEye[1] - ty);
+    return dl <= dr ? face.leftEye : face.rightEye;
+  }
+
+  function drawEyeMarker(ctx, x, y, scale) {
+    const radius = Math.max(4, 6 * scale);
+    ctx.save();
+    ctx.fillStyle = "#191c22";
+    ctx.beginPath(); ctx.arc(x, y, radius + 1, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#f8faff";
+    ctx.lineWidth = Math.max(1.4, 1.6 * scale);
+    ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, Math.max(1.5, 2 * scale), 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWhiteSightline(ctx, face, mx, my, tx, ty, dx, dy, len, scale) {
+    const px = -dy / len, py = dx / len;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(20, 22, 26, 0.75)";
+    ctx.lineWidth = Math.max(3, 3.2 * scale);
+    ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(tx, ty); ctx.stroke();
+    ctx.strokeStyle = "#f8faff";
+    ctx.lineWidth = Math.max(1.4, 1.6 * scale);
+    ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(tx, ty); ctx.stroke();
+    if (len > 60 * scale) {
+      const tick = Math.max(3, 4.5 * scale);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const fraction of [0.25, 0.5, 0.75]) {
+        const x = mx + dx * fraction, y = my + dy * fraction;
+        ctx.moveTo(x - px * tick, y - py * tick);
+        ctx.lineTo(x + px * tick, y + py * tick);
+      }
+      ctx.stroke();
+    }
+    drawEyeMarker(ctx, mx, my, scale);
+    if (settings.showReticle && !face.target.isBoundary) {
+      const radius = Math.max(11, 15 * scale), tick = Math.max(4, 5.5 * scale);
+      ctx.strokeStyle = "rgba(20, 22, 26, 0.75)";
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(tx, ty, radius + 1, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = "#f8faff"; ctx.lineWidth = Math.max(1.4, 1.6 * scale);
+      ctx.beginPath(); ctx.arc(tx, ty, radius, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = "#f8faff";
+      ctx.beginPath(); ctx.arc(tx, ty, Math.max(3, 4 * scale), 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const x = Math.cos(i * Math.PI / 2), y = Math.sin(i * Math.PI / 2);
+        ctx.moveTo(tx + x * (radius - 1), ty + y * (radius - 1));
+        ctx.lineTo(tx + x * (radius + tick), ty + y * (radius + tick));
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawEyeInset(ctx, face, w, h) {
+    const margin = 10;
+    const pw = Math.min(200, w * 0.34), ph = pw * 0.56;
+    const x = margin, y = h - margin - ph - 23;
+    const [x1, y1, x2, y2] = face.crop;
+    if (x2 <= x1 || y2 <= y1) return;
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 16, 26, 0.91)";
+    ctx.beginPath(); ctx.roundRect(x, y, pw, ph + 23, 6); ctx.fill();
+    ctx.strokeStyle = "#466379"; ctx.stroke();
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x + 2, y + 2, pw - 4, ph - 3); ctx.clip();
+    const [sx0, sy0, sw, sh] = activeSourceRect;
+    const sx = activeVideo.videoWidth * sw / w, sy = activeVideo.videoHeight * sh / h;
+    try {
+      ctx.drawImage(activeVideo, sx0 * activeVideo.videoWidth + x1 * sx,
+        sy0 * activeVideo.videoHeight + y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy,
+        x + 2, y + 2, pw - 4, ph - 3);
+      ctx.fillStyle = "#8bf0ff";
+      for (const [eye, visible] of [[face.leftEye, face.visL], [face.rightEye, face.visR]]) {
+        if (visible < 0.45) continue;
+        const ex = x + 2 + (eye[0] - x1) / (x2 - x1) * (pw - 4);
+        const ey = y + 2 + (eye[1] - y1) / (y2 - y1) * (ph - 3);
+        ctx.beginPath(); ctx.arc(ex, ey, 2, 0, Math.PI * 2); ctx.fill();
+      }
+    } catch {}
+    ctx.restore();
+    ctx.font = "600 10px monospace";
+    ctx.fillStyle = "#d6eaff";
+    ctx.fillText(`P${face.id}  ·  EYE DETAIL`, x + 7, y + ph + 15);
+    ctx.restore();
+  }
+
+  function drawMovementChart(ctx, id, w, h) {
+    const pw = Math.min(330, w * 0.45), ph = 112;
+    const x = w - pw - 10, y = h - ph - 10;
+    const left = x + 32, right = x + pw - 8, top = y + 27, bottom = y + ph - 13;
+    const end = history.samples[history.samples.length - 1].time;
+    const start = end - 8000;
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 16, 26, 0.91)";
+    ctx.strokeStyle = "#466379";
+    ctx.beginPath(); ctx.roundRect(x, y, pw, ph, 6); ctx.fill(); ctx.stroke();
+    ctx.font = "600 10px monospace";
+    ctx.fillStyle = "#d6eaff"; ctx.fillText(`P${id}  ·  GAZE ANGLES`, x + 8, y + 15);
+    for (const [label, color, offset] of [["H", "#46cdf5", 0], ["V", "#f8b946", 18]]) {
+      ctx.fillStyle = color; ctx.fillText(label, x + pw - 34 + offset, y + 15);
+    }
+    ctx.font = "9px monospace";
+    for (const deg of [-45, 0, 45]) {
+      const gy = bottom - (deg + 45) / 90 * (bottom - top);
+      ctx.strokeStyle = deg === 0 ? "#597183" : "#293847";
+      ctx.beginPath(); ctx.moveTo(left, gy); ctx.lineTo(right, gy); ctx.stroke();
+      ctx.fillStyle = "#aabed1"; ctx.fillText(`${deg}°`, x + 3, gy + 3);
+    }
+    for (const [key, color] of [["yaw", "#46cdf5"], ["pitch", "#f8b946"]]) {
+      ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath();
+      let prev = null;
+      for (const sample of history.samples) {
+        const px = left + (sample.time - start) / 8000 * (right - left);
+        const py = bottom - (Math.max(-45, Math.min(45, sample[key])) + 45) / 90 * (bottom - top);
+        if (!prev || sample.time - prev.time > 500) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+        prev = sample;
+      }
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#aabed1"; ctx.fillText("−8s", left, y + ph - 3);
+    ctx.fillText("now", right - 17, y + ph - 3);
+    ctx.restore();
+  }
+
   function requestDetection(video) {
     const now = performance.now();
-    // Safety watchdog: if an IPC frame ever stalls > 1.2s, unlock
-    if (detectInFlight && now - lastDetectAt > 1200) {
+    // First inference can take several seconds while the model loads.
+    if (detectInFlight && now - lastDetectAt > 15000) {
       detectInFlight = false;
+      detectionError = "Detector timed out";
     }
     if (detectInFlight) return;
+    if (now < blockedRetryAt) return;
     // Target ~20 Hz detection (60 FPS smooth interpolation fills every frame between!)
     if (now - lastDetectAt < 48) return;
-    if (video.currentTime === lastVideoTime && tracks.size > 0 && now - lastDetectAt < 350) return;
+    if (video.currentTime === lastVideoTime) return;
 
     const p = ensurePort();
     if (!p) return;
 
-    // Compact 320px capture -> ~5-7 KB JPEG -> <0.8ms capture, zero video stutter!
-    const maxCapW = 320;
-    const scale = Math.min(1, maxCapW / Math.max(1, video.videoWidth));
-    const cw = Math.max(64, Math.round(video.videoWidth * scale));
-    const ch = Math.max(64, Math.round(video.videoHeight * scale));
+    // Adapt image detail to measured inference latency, keeping one frame in flight.
+    const maxCapW = settings.anatomyEnabled ? Math.max(960,captureWidth) : captureWidth;
+    const [sx, sy, sw, sh] = activeSourceRect;
+    const sourceW = video.videoWidth * sw, sourceH = video.videoHeight * sh;
+    const scale = Math.min(1, maxCapW / Math.max(1, sourceW), 1152 / Math.max(1, sourceW, sourceH));
+    const cw = Math.max(64, Math.round(sourceW * scale));
+    const ch = Math.max(64, Math.round(sourceH * scale));
     if (captureCanvas.width !== cw || captureCanvas.height !== ch) {
       captureCanvas.width = cw;
       captureCanvas.height = ch;
@@ -592,28 +1045,39 @@
 
     let dataUrl;
     try {
-      captureCtx.drawImage(video, 0, 0, cw, ch);
-      dataUrl = captureCanvas.toDataURL("image/jpeg", 0.58);
+      captureCtx.drawImage(video, sx * video.videoWidth, sy * video.videoHeight,
+        sourceW, sourceH, 0, 0, cw, ch);
+      dataUrl = captureCanvas.toDataURL("image/jpeg", 0.88);
       corsBlocked = false;
-    } catch {
-      corsBlocked = true;
+    } catch (err) {
+      corsBlocked = err?.name === "SecurityError";
+      detectionError = corsBlocked ? "Site does not allow video frame access" : "Video frame unavailable";
+      if (isStudio) window.dispatchEvent(new CustomEvent("gaze3d-studio-error", { detail: detectionError }));
+      blockedRetryAt = now + 2000;
       tracks.clear();
+      history.reset();
       return;
     }
 
     detectInFlight = true;
     lastDetectAt = now;
     lastVideoTime = video.currentTime;
+    pendingReqId = ++reqSeq;
 
     try {
       p.postMessage({
-        reqId: ++reqSeq,
+        reqId: pendingReqId,
+        generation: videoGeneration,
         dataUrl,
         maxFaces: settings.maxFaces,
         eyeSensitivity: settings.eyeSensitivity,
+        anatomy: settings.anatomyEnabled,
+        gaze: settings.showGaze,
       });
     } catch {
       detectInFlight = false;
+      lastVideoTime = -1;
+      blockedRetryAt = now + 1000;
       port = null;
     }
   }
@@ -629,19 +1093,36 @@
     const dtSec = lastFrameTs > 0 ? Math.min(0.1, Math.max(0.004, (now - lastFrameTs) / 1000)) : 0.016;
     lastFrameTs = now;
 
-    const candidate = findBestVideo();
+    // Video discovery forces layout reads, so avoid scanning on every paint.
+    let candidate = activeVideo;
+    if (now - lastScanAt >= 300 || !candidate?.isConnected) {
+      candidate = findBestVideo();
+      lastScanAt = now;
+    }
     if (!candidate) {
+      if (activeVideo) {
+        activeVideo.removeEventListener("seeking", onVideoSeeking);
+        activeVideo.removeEventListener("loadedmetadata", onVideoSeeking);
+        resetTracking();
+      }
       activeVideo = null;
-      tracks.clear();
       hideOverlay();
       return;
     }
     if (candidate !== activeVideo) {
+      clearHeatmap();
+      if (activeVideo) {
+        activeVideo.removeEventListener("seeking", onVideoSeeking);
+        activeVideo.removeEventListener("loadedmetadata", onVideoSeeking);
+      }
+      resetTracking();
       activeVideo = candidate;
-      tracks.clear();
-      nextTrackId = 1;
+      activeVideo.addEventListener("seeking", onVideoSeeking);
+      activeVideo.addEventListener("loadedmetadata", onVideoSeeking);
       corsBlocked = false;
-      lastVideoTime = -1;
+      blockedRetryAt = 0;
+      // Resize the capture surface when changing videos, even at the same size.
+      if (captureCanvas) captureCanvas.width = 1;
     }
 
     const vRect = getRenderedVideoRect(activeVideo);
@@ -651,9 +1132,16 @@
     }
 
     ensureOverlay();
+    const nextSourceKey = vRect.source.map((n) => n.toFixed(4)).join(":");
+    if (nextSourceKey !== sourceKey) {
+      sourceKey = nextSourceKey;
+      activeSourceRect = vRect.source;
+      resetTracking();
+    }
     const w = Math.round(vRect.width);
     const h = Math.round(vRect.height);
     if (overlayCanvas.width !== w || overlayCanvas.height !== h) {
+      resetTracking();
       overlayCanvas.width = w;
       overlayCanvas.height = h;
     }
@@ -665,7 +1153,8 @@
 
     requestDetection(activeVideo);
     const faces = stepInterpolatedFaces(w, h, dtSec);
-    renderOverlay(faces, w, h);
+    if (isStudio && studioQuiet) overlayCtx.clearRect(0, 0, w, h);
+    else renderOverlay(faces, w, h);
   }
 
   function startLoop() {
@@ -678,6 +1167,7 @@
   function loadSettingsAndStart() {
     chrome.storage.sync.get(DEFAULT_SETTINGS, (stored) => {
       settings = { ...DEFAULT_SETTINGS, ...stored };
+      if (isStudio) settings.enabled = true;
       if (settings.enabled) {
         startLoop();
       } else {
@@ -691,6 +1181,15 @@
     for (const [k, v] of Object.entries(changes)) {
       settings[k] = v.newValue;
     }
+    if (isStudio) settings.enabled = true;
+    if (changes.anatomyAnimate || changes.anatomyLayer) anatomyAnimStart = null;
+    if (changes.enabled || changes.maxFaces || changes.eyeSensitivity || changes.anatomyEnabled || changes.showGaze) {
+      resetTracking();
+      if (changes.anatomyEnabled) {
+        if (anatomyError) anatomyRenderer = null;
+        anatomyError = ""; anatomyPoseError = "";
+      }
+    }
     if (settings.enabled) {
       startLoop();
     } else {
@@ -701,10 +1200,16 @@
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.type === "GET_STATUS") {
       sendResponse({
+        enabled: settings.enabled,
         hasVideo: Boolean(activeVideo),
         faces: tracks.size,
+        reliableFaces: [...tracks.values()].filter((track) => gazeIsFresh(track, performance.now())).length,
         corsBlocked,
+        error: detectionError,
         backend: backendLabel,
+        anatomyError: anatomyError || anatomyPoseError,
+        anatomyEnabled: settings.anatomyEnabled,
+        anatomyTracked: anatomyTracks.tracks.length,
       });
       return true;
     }

@@ -67,7 +67,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
     port.onMessage.addListener(async (msg) => {
       try {
-        await ensureOffscreen();
+        if (!offscreenPort) await ensureOffscreen();
         // Wait briefly for offscreen port to connect on first frame
         let tries = 0;
         while (!offscreenPort && tries < 40) {
@@ -77,11 +77,11 @@ chrome.runtime.onConnect.addListener((port) => {
         if (offscreenPort) {
           offscreenPort.postMessage({ ...msg, clientId });
         } else {
-          port.postMessage({ ok: false, faces: [], reqId: msg.reqId });
+          port.postMessage({ ok: false, faces: [], reqId: msg.reqId, generation: msg.generation });
         }
       } catch (err) {
         try {
-          port.postMessage({ ok: false, error: String(err), faces: [], reqId: msg.reqId });
+          port.postMessage({ ok: false, error: String(err), faces: [], reqId: msg.reqId, generation: msg.generation });
         } catch {}
       }
     });

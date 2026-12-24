@@ -35,7 +35,7 @@ COLOR_GREEN_TINT = (65, 185, 90)
 
 
 def _palette_for_face(face: TrackedFaceGaze):
-    if face.target and face.target.is_person_hit:
+    if face.target and (face.target.is_person_hit or face.target.is_object_hit):
         return COLOR_GOLD_CORE, COLOR_GOLD_MID, COLOR_GOLD_TINT
     if face.target and face.target.is_camera_hit:
         return COLOR_GREEN_CORE, COLOR_GREEN_MID, COLOR_GREEN_TINT
@@ -112,7 +112,7 @@ def _draw_precision_beam(
     p_conv = (int(round(conv_x)), int(round(conv_y)))
 
     rem_len = max(1.0, beam_len - conv_dist)
-    if face.target.is_person_hit and config.beam_style != "cone":
+    if (face.target.is_person_hit or face.target.is_object_hit) and config.beam_style != "cone":
         end_r = max(10.0 * scale, min(rem_len * 0.065, 24.0 * scale))
     else:
         end_r = max(16.0 * scale, min(rem_len * 0.11, 44.0 * scale))
@@ -137,7 +137,7 @@ def _draw_precision_beam(
     cv2.line(crisp_layer, p_mid, p_end, core_c, max(1, int(round(1.5 * scale))), cv2.LINE_AA)
 
     # Crisp subtle convergence hairlines from both pupils crossing at conv_pt
-    hair_color = (165, 180, 190) if not face.target.is_person_hit else (130, 175, 210)
+    hair_color = (165, 180, 190) if not (face.target.is_person_hit or face.target.is_object_hit) else (130, 175, 210)
     ext_frac = 0.28
     ext_lx = conv_x + (conv_x - lx) * ext_frac
     ext_ly = conv_y + (conv_y - ly) * ext_frac
@@ -166,13 +166,13 @@ def _draw_precision_beam(
             angle_deg,
             0,
             360,
-            (205, 225, 235) if not face.target.is_person_hit else mid_c,
+            (205, 225, 235) if not (face.target.is_person_hit or face.target.is_object_hit) else mid_c,
             1,
             cv2.LINE_AA,
         )
 
     # 4. Precision thin concentric target lock-on reticle (matching reference)
-    if config.show_reticle and (face.target.is_person_hit or face.target.is_camera_hit):
+    if config.show_reticle and ((face.target.is_person_hit or face.target.is_object_hit) or face.target.is_camera_hit):
         outer_r = max(20, int(round(36.0 * scale)))
         inner_r = max(9, int(round(15.0 * scale)))
         dot_r = max(2, int(round(3.0 * scale)))
@@ -426,7 +426,7 @@ def render_gaze_overlay(
         active_faces = [
             max(
                 faces,
-                key=lambda f: (1 if (f.target and f.target.is_person_hit) else 0, f.iod_px),
+                key=lambda f: (1 if (f.target and (f.target.is_person_hit or f.target.is_object_hit)) else 0, f.iod_px),
             )
         ]
 
@@ -476,7 +476,7 @@ def render_gaze_overlay(
     if config.show_eye_inset and active_faces:
         primary = max(
             active_faces,
-            key=lambda f: (1 if (f.target and f.target.is_person_hit) else 0, f.iod_px),
+            key=lambda f: (1 if (f.target and (f.target.is_person_hit or f.target.is_object_hit)) else 0, f.iod_px),
         )
         _draw_eye_inset(out, orig_frame, primary, scale)
 

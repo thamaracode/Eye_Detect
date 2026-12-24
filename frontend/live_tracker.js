@@ -5,7 +5,7 @@
  * 3D gaze hairlines, target reticles, depth rings, eye inset, and telemetry HUD.
  */
 
-const MEDIAPIPE_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18";
+const VISION_ROOT = "/assets/vision";
 
 const LEFT_IRIS = 468;
 const RIGHT_IRIS = 473;
@@ -70,6 +70,12 @@ export class LocalGpuGazePlayer {
     this.lastFrameAt = 0;
     this.frameCounter = 0;
     this.lastObjects = [];
+    this.objectInit = null;
+    this.objectRetryAt = 0;
+    this.vision = null;
+    this.fileset = null;
+    this.lastObjectAt = -Infinity;
+    this.videoCallback = false;
 
     // Planar calibration parameters (yaw/pitch bias & scale correction)
     this.calibration = {
@@ -172,8 +178,10 @@ export class LocalGpuGazePlayer {
   async init() {
     if (this.landmarker) return;
     this.onStatus("Loading WebGL GPU FaceLandmarker…");
-    const visionMod = await import(`${MEDIAPIPE_CDN}/+esm`);
-    const fileset = await visionMod.FilesetResolver.forVisionTasks(`${MEDIAPIPE_CDN}/wasm`);
+    const visionMod = await import(`${VISION_ROOT}/vision_bundle.mjs`);
+    const fileset = await visionMod.FilesetResolver.forVisionTasks(`${VISION_ROOT}/wasm`);
+    this.vision = visionMod;
+    this.fileset = fileset;
     const cfg = this.getConfig();
     try {
       this.landmarker = await visionMod.FaceLandmarker.createFromOptions(fileset, {
@@ -181,7 +189,7 @@ export class LocalGpuGazePlayer {
           modelAssetPath: "/api/model/face_landmarker.task",
           delegate: "GPU",
         },
-        runningMode: "IMAGE",
+        runningMode: "VIDEO",
         numFaces: Math.max(1, Math.min(12, cfg.maxFaces)),
         minFaceDetectionConfidence: 0.28,
         minFacePresenceConfidence: 0.28,
@@ -196,7 +204,7 @@ export class LocalGpuGazePlayer {
           modelAssetPath: "/api/model/face_landmarker.task",
           delegate: "CPU",
         },
-        runningMode: "IMAGE",
+        runningMode: "VIDEO",
         numFaces: Math.max(1, Math.min(12, cfg.maxFaces)),
         minFaceDetectionConfidence: 0.28,
         minFacePresenceConfidence: 0.28,
@@ -207,26 +215,32 @@ export class LocalGpuGazePlayer {
       this.onStatus("WASM Real-Time Active");
     }
 
-    // Load COCO 80-class ObjectDetector (non-blocking fallback if unavailable)
-    if (!this.objDetector) {
+    if (cfg.enableObjects) this._initObjects();
+  }
+
+  _initObjects() {
+    if (this.objDetector || this.objectInit || !this.vision || performance.now() < this.objectRetryAt) return;
+    this.objectRetryAt = performance.now() + 10000;
+    this.objectInit = (async () => {
+      const { ObjectDetector } = this.vision;
       try {
-        this.objDetector = await visionMod.ObjectDetector.createFromOptions(fileset, {
+        this.objDetector = await ObjectDetector.createFromOptions(this.fileset, {
           baseOptions: {
             modelAssetPath: "/api/model/efficientdet_lite0.tflite",
             delegate: "GPU",
           },
-          runningMode: "IMAGE",
+          runningMode: "VIDEO",
           scoreThreshold: 0.38,
           maxResults: 10,
         });
       } catch {
         try {
-          this.objDetector = await visionMod.ObjectDetector.createFromOptions(fileset, {
+          this.objDetector = await ObjectDetector.createFromOptions(this.fileset, {
             baseOptions: {
               modelAssetPath: "/api/model/efficientdet_lite0.tflite",
               delegate: "CPU",
             },
-            runningMode: "IMAGE",
+            runningMode: "VIDEO",
             scoreThreshold: 0.38,
             maxResults: 10,
           });
@@ -234,7 +248,7 @@ export class LocalGpuGazePlayer {
           this.objDetector = null;
         }
       }
-    }
+    })().finally(() => { this.objectInit = null; });
   }
 
   async start() {
@@ -242,6 +256,9 @@ export class LocalGpuGazePlayer {
     this.tracks.clear();
     this.nextTrackId = 1;
     this.lastVideoTime = -1;
+    this.lastFrameAt = 0;
+    this.lastObjectAt = -Infinity;
+    this.lastObjects = [];
     this.running = true;
     if (this.video.paused) {
       await this.video.play().catch(() => {});
@@ -252,7 +269,8 @@ export class LocalGpuGazePlayer {
   stop() {
     this.running = false;
     if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
+      if (this.videoCallback) this.video.cancelVideoFrameCallback(this.rafId);
+      else cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -260,7 +278,10 @@ export class LocalGpuGazePlayer {
 
   _loop() {
     if (!this.running) return;
-    this.rafId = requestAnimationFrame(() => this._loop());
+    this.videoCallback = typeof this.video.requestVideoFrameCallback === "function";
+    this.rafId = this.videoCallback
+      ? this.video.requestVideoFrameCallback(() => this._loop())
+      : requestAnimationFrame(() => this._loop());
 
     if (this.video.readyState < 2 || this.video.videoWidth === 0) return;
     if (this.canvas.width !== this.video.videoWidth || this.canvas.height !== this.video.videoHeight) {
@@ -268,8 +289,13 @@ export class LocalGpuGazePlayer {
       this.canvas.height = this.video.videoHeight;
     }
 
-    const isStream = Boolean(this.video.srcObject);
-    if (!isStream && this.video.currentTime === this.lastVideoTime) return;
+    if (this.video.currentTime === this.lastVideoTime) return;
+    if (this.lastVideoTime >= 0 && (this.video.currentTime < this.lastVideoTime ||
+        this.video.currentTime - this.lastVideoTime > 0.5)) {
+      this.tracks.clear();
+      this.lastObjects = [];
+      this.lastObjectAt = -Infinity;
+    }
     this.lastVideoTime = this.video.currentTime;
 
     const now = performance.now();
@@ -281,14 +307,16 @@ export class LocalGpuGazePlayer {
     this.lastFrameAt = now;
     this.frameCounter++;
 
-    const result = this.landmarker.detect(this.video);
+    const result = this.landmarker.detectForVideo(this.video, now);
     const cfg = this.getConfig();
     const faces = this._processDetections(result, this.canvas.width, this.canvas.height, now / 1000, cfg);
 
-    // Run COCO object detection every 6 frames when enabled
+    if (cfg.enableObjects && !this.objDetector) this._initObjects();
+    // Object detection runs at a lower rate than face tracking.
     if (cfg.enableObjects && this.objDetector) {
-      if (this.frameCounter % 6 === 1) {
-        const objRes = this.objDetector.detect(this.video);
+      if (now - this.lastObjectAt >= 200) {
+        this.lastObjectAt = now;
+        const objRes = this.objDetector.detectForVideo(this.video, now);
         this.lastObjects = (objRes.detections || [])
           .filter((d) => d.categories?.[0] && d.categories[0].categoryName.toLowerCase() !== "person")
           .map((d, idx) => ({
@@ -320,8 +348,10 @@ export class LocalGpuGazePlayer {
     for (const p of faces) {
       if (p.target && (p.target.isPerson || p.target.isCam)) continue;
       const [ox, oy] = p.eyeMid;
-      const [gx, gy] = p.gaze;
-      const dx = gx, dy = -gy;
+      const [gx, gy, gz] = p.gaze;
+      const focal = 0.9 * Math.max(this.canvas.width, this.canvas.height);
+      const dx = gx + (ox - this.canvas.width * 0.5) / focal * gz;
+      const dy = -gy + (oy - this.canvas.height * 0.5) / focal * gz;
       const d2d = Math.hypot(dx, dy);
       if (d2d < 1e-4) continue;
       const ux = dx / d2d, uy = dy / d2d;
@@ -355,7 +385,8 @@ export class LocalGpuGazePlayer {
           zone: `OBJ: ${bestObj.label.toUpperCase()} (${Math.round(bestObj.score * 100)}%)`,
           hit: bestPt,
           distCm: null,
-          isPerson: true,
+          isPerson: false,
+          isObject: true,
           isCam: false,
         };
       }
@@ -408,7 +439,7 @@ export class LocalGpuGazePlayer {
           pitch_deg: Number(f.pitchDeg.toFixed(1)),
           gaze_3d: f.gaze.map((v) => Number(v.toFixed(4))),
           target: zone,
-          is_locked: Boolean(f.target?.isPerson),
+          is_locked: Boolean(f.target?.isPerson || f.target?.isObject),
           hit_x: hit ? Number(hit[0].toFixed(1)) : null,
           hit_y: hit ? Number(hit[1].toFixed(1)) : null,
           distance_cm: f.target?.distCm != null ? Number(f.target.distCm.toFixed(1)) : null,
@@ -428,19 +459,26 @@ export class LocalGpuGazePlayer {
       const proj = ((iris[0] - lc[0]) * vx + (iris[1] - lc[1]) * vy) / lenSq;
       return Math.max(-1, Math.min(1, (proj - 0.5) * 2));
     };
-    const vRatio = (iris, tp, bp) => {
-      const midY = 0.5 * (tp[1] + bp[1]);
-      const hh = Math.hypot(bp[0] - tp[0], bp[1] - tp[1]);
+    const vRatio = (iris, tp, bp, a, b) => {
+      const sign = a[0] <= b[0] ? 1 : -1;
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const ux = sign * (b[0] - a[0]) / len, uy = sign * (b[1] - a[1]) / len;
+      const hh = Math.abs((bp[0] - tp[0]) * -uy + (bp[1] - tp[1]) * ux);
       if (hh < 1.5) return 0;
-      return Math.max(-1, Math.min(1, (midY - iris[1]) / Math.max(hh * 0.5, 1) - 0.05));
+      const up = (iris[0] - (tp[0] + bp[0]) * 0.5) * uy -
+        (iris[1] - (tp[1] + bp[1]) * 0.5) * ux;
+      return Math.max(-1, Math.min(1, up / Math.max(hh * 0.5, 1) - 0.05));
     };
     const li = p(LEFT_IRIS), lIn = p(L_IN), lOut = p(L_OUT), lTop = p(L_TOP), lBot = p(L_BOT);
     const ri = p(RIGHT_IRIS), rIn = p(R_IN), rOut = p(R_OUT), rTop = p(R_TOP), rBot = p(R_BOT);
     const lw = Math.hypot(lOut[0] - lIn[0], lOut[1] - lIn[1]);
     const rw = Math.hypot(rOut[0] - rIn[0], rOut[1] - rIn[1]);
-    const wsum = Math.max(lw + rw, 1e-4);
-    const hx = (lw * hRatio(li, lIn, lOut) + rw * hRatio(ri, rIn, rOut)) / wsum;
-    const hy = (lw * vRatio(li, lTop, lBot) + rw * vRatio(ri, rTop, rBot)) / wsum;
+    const widest = Math.max(lw, rw, 1e-4);
+    const wl = lw / widest >= 0.42 ? (lw / widest) ** 2 : 0;
+    const wr = rw / widest >= 0.42 ? (rw / widest) ** 2 : 0;
+    const wsum = Math.max(wl + wr, 1e-4);
+    const hx = (wl * hRatio(li, lIn, lOut) + wr * hRatio(ri, rIn, rOut)) / wsum;
+    const hy = (wl * vRatio(li, lTop, lBot, lIn, lOut) + wr * vRatio(ri, rTop, rBot, rIn, rOut)) / wsum;
     return [hx, hy];
   }
 
@@ -451,10 +489,16 @@ export class LocalGpuGazePlayer {
     if (bsObj && bsObj.categories) {
       for (const c of bsObj.categories) bmap[c.categoryName] = c.score;
     }
-    const lookR = 0.5 * ((bmap.eyeLookOutLeft || 0) + (bmap.eyeLookInRight || 0));
-    const lookL = 0.5 * ((bmap.eyeLookInLeft || 0) + (bmap.eyeLookOutRight || 0));
-    const lookU = 0.5 * ((bmap.eyeLookUpLeft || 0) + (bmap.eyeLookUpRight || 0));
-    const rawD = 0.5 * ((bmap.eyeLookDownLeft || 0) + (bmap.eyeLookDownRight || 0));
+    const eyeWidth = (a, b) => Math.hypot((lms[a].x - lms[b].x) * w, (lms[a].y - lms[b].y) * h);
+    const lw = eyeWidth(L_IN, L_OUT), rw = eyeWidth(R_IN, R_OUT);
+    const widest = Math.max(lw, rw, 1e-4);
+    const wl = lw / widest >= 0.42 ? (lw / widest) ** 2 : 0;
+    const wr = rw / widest >= 0.42 ? (rw / widest) ** 2 : 0;
+    const score = (l, r) => (wl * (bmap[l] || 0) + wr * (bmap[r] || 0)) / Math.max(wl + wr, 1e-4);
+    const lookR = score("eyeLookOutLeft", "eyeLookInRight");
+    const lookL = score("eyeLookInLeft", "eyeLookOutRight");
+    const lookU = score("eyeLookUpLeft", "eyeLookUpRight");
+    const rawD = score("eyeLookDownLeft", "eyeLookDownRight");
     const lookD = Math.max(0, (rawD - 0.18) / 0.82);
 
     const [ihx, ihy] = this._irisOffset(lms, w, h);
@@ -475,11 +519,12 @@ export class LocalGpuGazePlayer {
     return [gx / norm, gy / norm, gz / norm];
   }
 
-  _matchTrack(cx, cy, iod, smoothing) {
+  _matchTrack(cx, cy, iod, smoothing, usedIds) {
     let bestId = null;
     let bestDist = Infinity;
     const maxDist = Math.max(iod * 2.8, 95);
     for (const [tid, st] of this.tracks.entries()) {
+      if (usedIds.has(tid)) continue;
       const d = Math.hypot(cx - st.cx, cy - st.cy);
       if (d < maxDist && d < bestDist) {
         bestDist = d;
@@ -546,13 +591,15 @@ export class LocalGpuGazePlayer {
         Math.min(h, midRawY + halfH),
       ];
 
-      const st = this._matchTrack(fcx, fcy, iod, cfg.smoothing);
+      const st = this._matchTrack(fcx, fcy, iod, cfg.smoothing, seen);
       seen.add(st.id);
       st.cx = fcx;
       st.cy = fcy;
       st.missed = 0;
 
-      const sg = st.gazeF.filter(rawGaze, tSec);
+      const blink = ((bss[i]?.categories || []).reduce((sum, c) =>
+        sum + ((c.categoryName === "eyeBlinkLeft" || c.categoryName === "eyeBlinkRight") ? c.score * 0.5 : 0), 0));
+      const sg = blink > 0.55 && st.gazeF.xPrev ? st.gazeF.xPrev.slice() : st.gazeF.filter(rawGaze, tSec);
       const sn = Math.hypot(sg[0], sg[1], sg[2]) || 1;
       let gx = sg[0] / sn, gy = sg[1] / sn, gz = sg[2] / sn;
       const sl = st.leftF.filter(lRaw, tSec);
@@ -611,10 +658,13 @@ export class LocalGpuGazePlayer {
     for (const p of faces) {
       const [ox, oy] = p.eyeMid;
       const [gx, gy, gz] = p.gaze;
-      const dx = gx, dy = -gy;
+      const focal = 0.9 * Math.max(w, h);
+      const dx = gx + (ox - w * 0.5) / focal * gz;
+      const dy = -gy + (oy - h * 0.5) / focal * gz;
       const d2d = Math.hypot(dx, dy);
-
-      if (d2d < 0.10 && gz > 0.985) {
+      const camX = -(ox - w * 0.5) / focal, camY = (oy - h * 0.5) / focal;
+      const cameraAlignment = (gx * camX + gy * camY + gz) / Math.hypot(camX, camY, 1);
+      if (cameraAlignment > Math.cos(8 * Math.PI / 180)) {
         const ux = d2d > 1e-4 ? dx / d2d : 0;
         const uy = d2d > 1e-4 ? dy / d2d : 0.15;
         const len = Math.max(p.iod * 2.2, Math.min(w, h) * 0.14);
@@ -742,7 +792,7 @@ export class LocalGpuGazePlayer {
 
     for (const f of active) {
       if (!f.target) continue;
-      const isGold = f.target.isPerson;
+      const isGold = f.target.isPerson || f.target.isObject;
       const isGreen = f.target.isCam;
       const core = isGold ? "#ffe4a5" : isGreen ? "#c8ffdc" : "#cdf5ff";
       const mid = isGold ? "#f8b946" : isGreen ? "#78eb91" : "#46cdf5";
@@ -933,7 +983,7 @@ export class LocalGpuGazePlayer {
       const cardH = Math.max(44, 52 * scale);
       active.slice(0, 2).forEach((f, idx) => {
         const y1 = m + idx * (cardH + 8);
-        const isGold = f.target?.isPerson;
+        const isGold = f.target?.isPerson || f.target?.isObject;
         const accent = isGold ? "#f8b946" : f.target?.isCam ? "#78eb91" : "#46cdf5";
         ctx.save();
         ctx.fillStyle = "rgba(10, 14, 22, 0.78)";

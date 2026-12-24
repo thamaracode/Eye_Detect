@@ -20,7 +20,7 @@ import numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 
-from .gaze_engine import TargetHit, TrackedFaceGaze
+from .gaze_engine import TargetHit, TrackedFaceGaze, project_gaze
 
 OBJ_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/object_detector/"
@@ -57,7 +57,7 @@ class SceneObjectDetector:
         self,
         score_threshold: float = 0.38,
         max_results: int = 12,
-        detect_stride: int = 3,
+        detect_stride: int = 6,
         model_path: str = DEFAULT_OBJ_MODEL_PATH,
     ):
         resolved = ensure_object_model(model_path)
@@ -172,6 +172,8 @@ def _ray_aabb_intersect(
 def associate_gaze_with_objects(
     faces: List[TrackedFaceGaze],
     objects: List[DetectedObject],
+    width: int,
+    height: int,
 ) -> None:
     """
     Associate non-person-locked gaze rays with detected scene objects.
@@ -186,8 +188,8 @@ def associate_gaze_with_objects(
             continue
 
         ox, oy = person.eye_mid
-        gx, gy, _ = person.gaze_3d
-        dx, dy = gx, -gy
+        # Object association uses the same perspective projection as person targets.
+        dx, dy, _ = project_gaze(person.gaze_3d, (ox, oy), width, height)
         d2d = math.hypot(dx, dy)
         if d2d < 1e-4:
             continue
@@ -213,6 +215,7 @@ def associate_gaze_with_objects(
                 zone=f"OBJ: {best_obj.label.upper()} ({int(best_obj.confidence * 100)}%)",
                 hit_point=best_pt,
                 distance_to_face_cm=None,
-                is_person_hit=True,  # Uses amber lock-on styling & reticle
+                is_person_hit=False,
                 is_camera_hit=False,
+                is_object_hit=True,
             )

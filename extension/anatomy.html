@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Full-body Anatomy Viewer</title>
+  <link rel="stylesheet" href="anatomy.css">
+  <script defer src="anatomy_renderer.js"></script>
+  <script defer src="anatomy_viewer.js"></script>
+</head>
+<body>
+  <main>
+    <section class="stage">
+      <header><span class="eyebrow">GAZE 3D</span><h1>Full-body anatomy</h1></header>
+      <div id="viewport" tabindex="0" aria-label="Interactive 3D anatomy. Drag or use arrow keys to rotate.">
+        <canvas id="model"></canvas>
+        <div id="message" role="status">Loading anatomy…</div>
+      </div>
+      <p class="hint">Drag to rotate · Scroll to zoom · Arrow keys rotate</p>
+    </section>
+    <aside>
+      <h2>Layers</h2>
+      <label><input type="checkbox" id="skeleton" checked> Skeleton</label>
+      <label><input type="checkbox" id="organs" checked> Internal organs</label>
+      <label><input type="checkbox" id="deep"> Deep muscles</label>
+      <label><input type="checkbox" id="surface"> Surface muscles</label>
+      <hr>
+      <h2>Muscle volume reveal</h2>
+      <label><input type="checkbox" id="reveal"> Skull to muscles</label>
+      <label><input type="checkbox" id="animate"> Animate reveal</label>
+      <label class="range">Reveal <input type="range" id="amount" min="0" max="1" step=".01" value=".5"></label>
+      <hr>
+      <h2>Inside view</h2>
+      <label><input type="checkbox" id="xray"> Blue X-ray</label>
+      <label>Focus <select id="focus"><option value="body">Full body</option><option value="head">Skull and brain</option></select></label>
+      <label><input type="checkbox" id="cutaway"> Sagittal cutaway</label>
+      <label class="range">Cut position <input type="range" id="cut" min="-.5" max=".5" step=".005" value="0"></label>
+      <p class="hint">Move the plane across the body to reveal structures beneath the muscles.</p>
+      <hr>
+      <h2>View</h2>
+      <div class="buttons"><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="back">Back</button></div>
+      <label class="range">Zoom <input type="range" id="zoom" min=".6" max="7" step=".05" value="1"></label>
+      <button id="reset">Reset view</button>
+      <p class="hint">Reference anatomy for illustration. Organ placement and live overlays are approximate.</p>
+      <details><summary>Model credits</summary><p>Écorché, BodyParts3D and Z-Anatomy. HuBMAP CCF 3D Reference Object Library. See <a href="anatomy/CREDITS.md" target="_blank">credits and licenses</a>.</p></details>
+    </aside>
+  </main>
+</body>
+</html>

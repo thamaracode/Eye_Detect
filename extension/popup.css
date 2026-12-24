@@ -41,6 +41,17 @@ body {
   border-radius: 6px;
   padding: 5px 8px;
 }
+.studio-button {
+  width: 100%;
+  margin-top: 9px;
+  padding: 8px;
+  border: 1px solid #39899d;
+  border-radius: 8px;
+  color: #bdf5ff;
+  background: #123745;
+  font: 600 12px system-ui, sans-serif;
+  cursor: pointer;
+}
 
 .master-switch {
   position: relative;
@@ -87,6 +98,10 @@ input[type="range"] { width: 100%; accent-color: #4ae3ff; cursor: pointer; }
   background: rgba(94, 120, 165, 0.22);
   margin: 12px 0;
 }
+.style-label { display: block; color: #96a6bf; font-size: .78rem; margin-bottom: 5px; }
+.anatomy-controls select { width: 100%; padding: 6px; margin-bottom: 10px; color: #eaf0fa; background: #182231; border: 1px solid #304056; border-radius: 6px; }
+#beamStyle { width: 100%; padding: 6px; color: #eaf0fa; background: #182231; border: 1px solid #304056; border-radius: 6px; }
+.style-note { margin: 5px 0 10px; color: #7c8da8; font-size: .68rem; }
 
 .toggle {
   display: flex;
