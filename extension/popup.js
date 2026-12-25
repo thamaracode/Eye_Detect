@@ -12,27 +12,32 @@ const DEFAULTS = {
   showEyeInset: true,
   showMovementChart: true,
   showHeatmap: false,
-  anatomyEnabled: false,
-  anatomyLayer: "reveal",
-  anatomyOpacity: .95,
-  anatomyAppearance: "white",
-  anatomyReveal: .5,
-  anatomyAnimate: true,
-  anatomyFocus: "body",
   showGaze: true,
+  // v5 BodyParts3D anatomy settings
+  anatomy: false,
+  anatomyMode: "skeleton",
+  anatomyXray: false,
+  anatomyOpacity: 0.85,
+  anatomyReveal: 1,
+  // keep legacy overlay off so it doesn't double-render
+  anatomyEnabled: false,
 };
 
 const statusBar = document.getElementById("statusBar");
+const anatomyStatus = document.getElementById("anatomyStatus");
+
 document.getElementById("openStudio").addEventListener("click", () => {
   chrome.tabs.create({ url: chrome.runtime.getURL("studio.html") });
 });
 document.getElementById("openAnatomy").addEventListener("click", () => {
   chrome.tabs.create({ url: chrome.runtime.getURL("anatomy.html") });
 });
-document.getElementById("playAnatomy").addEventListener("click", () => {
-  chrome.storage.sync.set({enabled:true, anatomyEnabled:true, anatomyLayer:"reveal",
-    anatomyAppearance:"white", anatomyFocus:"body", anatomyAnimate:true, anatomyOpacity:.95, showGaze:false},
-    () => window.close());
+document.getElementById("anatomyPlay").addEventListener("click", () => {
+  chrome.storage.sync.set({
+    anatomy: true,
+    anatomyEnabled: false,
+    anatomyPlay: Date.now(),
+  });
 });
 
 const fields = {
@@ -49,19 +54,17 @@ const fields = {
   showEyeInset: document.getElementById("showEyeInset"),
   showMovementChart: document.getElementById("showMovementChart"),
   showHeatmap: document.getElementById("showHeatmap"),
-  anatomyEnabled: document.getElementById("anatomyEnabled"),
-  anatomyLayer: document.getElementById("anatomyLayer"),
-  anatomyOpacity: document.getElementById("anatomyOpacity"),
-  anatomyAppearance: document.getElementById("anatomyAppearance"),
-  anatomyReveal: document.getElementById("anatomyReveal"),
-  anatomyAnimate: document.getElementById("anatomyAnimate"),
-  anatomyFocus: document.getElementById("anatomyFocus"),
   showGaze: document.getElementById("showGaze"),
+  anatomy: document.getElementById("anatomy"),
+  anatomyMode: document.getElementById("anatomyMode"),
+  anatomyXray: document.getElementById("anatomyXray"),
+  anatomyOpacity: document.getElementById("anatomyOpacity"),
+  anatomyReveal: document.getElementById("anatomyReveal"),
 };
 
 function updateLabels() {
-  document.getElementById("valAnatomyReveal").textContent = Math.round(Number(fields.anatomyReveal.value)*100) + "%";
-  document.getElementById("valAnatomyOpacity").textContent = Math.round(Number(fields.anatomyOpacity.value)*100) + "%";
+  document.getElementById("valAnatomyReveal").textContent = Math.round(Number(fields.anatomyReveal.value) * 100) + "%";
+  document.getElementById("valAnatomyOpacity").textContent = Math.round(Number(fields.anatomyOpacity.value) * 100) + "%";
   document.getElementById("valMaxFaces").textContent = fields.maxFaces.value;
   document.getElementById("valSmoothing").textContent = `${Math.round(parseFloat(fields.smoothing.value) * 100)}%`;
   document.getElementById("valSensitivity").textContent = `${parseFloat(fields.eyeSensitivity.value).toFixed(1)}×`;
@@ -84,14 +87,13 @@ function saveSettings() {
     showEyeInset: fields.showEyeInset.checked,
     showMovementChart: fields.showMovementChart.checked,
     showHeatmap: fields.showHeatmap.checked,
-    anatomyEnabled: fields.anatomyEnabled.checked,
-    anatomyLayer: fields.anatomyLayer.value,
-    anatomyOpacity: Number(fields.anatomyOpacity.value),
-    anatomyAppearance: fields.anatomyAppearance.value,
-    anatomyReveal: Number(fields.anatomyReveal.value),
-    anatomyAnimate: fields.anatomyAnimate.checked,
-    anatomyFocus: fields.anatomyFocus.value,
     showGaze: fields.showGaze.checked,
+    anatomy: fields.anatomy.checked,
+    anatomyMode: fields.anatomyMode.value,
+    anatomyXray: fields.anatomyXray.checked,
+    anatomyOpacity: Number(fields.anatomyOpacity.value),
+    anatomyReveal: Number(fields.anatomyReveal.value),
+    anatomyEnabled: false,
   });
 }
 
@@ -110,24 +112,21 @@ chrome.storage.sync.get(DEFAULTS, (stored) => {
   fields.showEyeInset.checked = cfg.showEyeInset;
   fields.showMovementChart.checked = cfg.showMovementChart;
   fields.showHeatmap.checked = cfg.showHeatmap;
-  fields.anatomyEnabled.checked = cfg.anatomyEnabled;
-  fields.anatomyLayer.value = cfg.anatomyLayer;
-  fields.anatomyOpacity.value = cfg.anatomyOpacity;
-  fields.anatomyAppearance.value = cfg.anatomyAppearance;
-  fields.anatomyReveal.value = cfg.anatomyReveal;
-  fields.anatomyAnimate.checked = cfg.anatomyAnimate;
-  fields.anatomyFocus.value = cfg.anatomyFocus;
   fields.showGaze.checked = cfg.showGaze;
+  fields.anatomy.checked = cfg.anatomy;
+  fields.anatomyMode.value = cfg.anatomyMode;
+  fields.anatomyXray.checked = cfg.anatomyXray;
+  fields.anatomyOpacity.value = cfg.anatomyOpacity;
+  fields.anatomyReveal.value = cfg.anatomyReveal;
   updateLabels();
 });
 
 let saveTimer;
-fields.anatomyReveal.addEventListener("input", () => { fields.anatomyAnimate.checked=false; });
 Object.values(fields).forEach((el) => {
   el.addEventListener("input", () => {
     updateLabels();
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveSettings, 250);
+    saveTimer = setTimeout(saveSettings, 150);
   });
   el.addEventListener("change", () => {
     clearTimeout(saveTimer);
@@ -135,35 +134,36 @@ Object.values(fields).forEach((el) => {
   });
 });
 
-// Query active tab for live status
 function refreshStatus() {
-chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-  const tab = tabs && tabs[0];
-  if (!tab || !tab.id) return;
-  chrome.tabs.sendMessage(tab.id, { type: "GET_STATUS" }, (res) => {
-    if (chrome.runtime.lastError || !res) {
-      statusBar.textContent = "Open any page with a video to start";
-      return;
-    }
-    if (!res.enabled) {
-      statusBar.textContent = "Tracking is off";
-    } else if (res.corsBlocked) {
-      statusBar.textContent = "This site does not allow video frame access";
-    } else if (res.anatomyError) {
-      statusBar.textContent = "Anatomy unavailable · check WebGL and reload";
-    } else if (res.error) {
-      statusBar.textContent = "Detector unavailable · retrying";
-    } else if (res.hasVideo && res.anatomyEnabled && res.anatomyTracked) {
-      statusBar.textContent = "LIVE · Anatomy following visible person";
-    } else if (res.hasVideo && res.faces && !res.reliableFaces) {
-      statusBar.textContent = "Face found · gaze uncertain";
-    } else if (res.hasVideo) {
-      statusBar.textContent = `LIVE (${res.backend}) · Tracking ${res.faces} ${res.faces === 1 ? "face" : "faces"}`;
-    } else {
-      statusBar.textContent = "No playing video detected on this tab";
-    }
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const tab = tabs && tabs[0];
+    if (!tab || !tab.id) return;
+    chrome.tabs.sendMessage(tab.id, { type: "GET_STATUS" }, (res) => {
+      if (chrome.runtime.lastError || !res) {
+        statusBar.textContent = "Open any page with a video to start";
+        return;
+      }
+      if (!res.enabled) {
+        statusBar.textContent = "Tracking is off";
+      } else if (res.corsBlocked) {
+        statusBar.textContent = "This site does not allow video frame access";
+      } else if (res.error) {
+        statusBar.textContent = "Detector unavailable · retrying";
+      } else if (res.hasVideo && res.faces && !res.reliableFaces) {
+        statusBar.textContent = "Face found · gaze uncertain";
+      } else if (res.hasVideo) {
+        statusBar.textContent = `LIVE (${res.backend}) · Tracking ${res.faces} ${res.faces === 1 ? "face" : "faces"}`;
+      } else {
+        statusBar.textContent = "No playing video detected on this tab";
+      }
+    });
+    chrome.tabs.sendMessage(tab.id, { type: "ANATOMY_STATUS" }, (res) => {
+      if (!chrome.runtime.lastError && res && anatomyStatus) {
+        anatomyStatus.textContent = res;
+      }
+    });
   });
-});
 }
+
 refreshStatus();
-setInterval(refreshStatus, 1000);
+setInterval(refreshStatus, 800);

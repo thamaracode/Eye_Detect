@@ -21,38 +21,24 @@
 
     <section class="controls">
       <div class="anatomy-controls">
-        <div class="ctrl-head"><strong>Full-body anatomy</strong><span>3D</span></div>
-        <label class="toggle"><span>Overlay anatomy on video</span><input type="checkbox" id="anatomyEnabled" /><span class="sw"></span></label>
-        <button id="playAnatomy" class="studio-button">Play white skull → muscles</button>
-        <label class="style-label" for="anatomyLayer">Visible layers</label>
-        <select id="anatomyLayer">
-          <option value="reveal">Skull → muscles reveal</option>
-          <option value="inside">Skeleton and organs</option>
-          <option value="skeleton">Skeleton</option>
-          <option value="organs">Organs</option>
-          <option value="muscles">Surface muscles</option>
-          <option value="deep">Deep muscles</option>
-          <option value="all">Skeleton, organs and muscles</option>
+        <div class="ctrl-head"><strong>Anatomy Overlay (v5 BodyParts3D)</strong><span>WebGL2</span></div>
+        <label class="toggle"><span>Overlay anatomy on video</span><input type="checkbox" id="anatomy" /><span class="sw"></span></label>
+        <label class="style-label" for="anatomyMode">Mode</label>
+        <select id="anatomyMode">
+          <option value="skeleton">Full body (bones + muscles)</option>
+          <option value="bones">Skeleton without muscles</option>
+          <option value="skull">Head only</option>
         </select>
-        <label class="style-label" for="anatomyFocus">Focus</label>
-        <select id="anatomyFocus">
-          <option value="body">Full body</option>
-          <option value="head">Skull and brain</option>
-        </select>
-        <label class="style-label" for="anatomyAppearance">Appearance</label>
-        <select id="anatomyAppearance">
-          <option value="white">White bone and natural muscle</option>
-          <option value="natural">Natural colors</option>
-          <option value="blue">Blue X-ray</option>
-        </select>
-        <label class="toggle"><span>Animate muscle reveal</span><input type="checkbox" id="anatomyAnimate" checked /><span class="sw"></span></label>
-        <div class="ctrl"><div class="ctrl-head"><span>Muscle reveal</span><strong id="valAnatomyReveal"></strong></div>
-          <input type="range" id="anatomyReveal" min="0" max="1" step=".01" value=".5" /></div>
-        <div class="ctrl"><div class="ctrl-head"><span>Overlay opacity</span><strong id="valAnatomyOpacity"></strong></div>
-          <input type="range" id="anatomyOpacity" min=".1" max="1" step=".05" value=".95" /></div>
+        <label class="toggle"><span>Blue X-ray tint</span><input type="checkbox" id="anatomyXray" /><span class="sw"></span></label>
+        <div class="ctrl"><div class="ctrl-head"><span>Overlay opacity</span><strong id="valAnatomyOpacity">85%</strong></div>
+          <input type="range" id="anatomyOpacity" min="0.2" max="1" step="0.05" value="0.85" /></div>
+        <div class="ctrl"><div class="ctrl-head"><span>Muscle reveal</span><strong id="valAnatomyReveal">100%</strong></div>
+          <input type="range" id="anatomyReveal" min="0" max="1" step="0.01" value="1" /></div>
+        <button id="anatomyPlay" type="button" class="studio-button">Animate muscle reveal</button>
+        <div id="anatomyStatus" class="status-bar">off</div>
         <label class="toggle"><span>Show gaze lines</span><input type="checkbox" id="showGaze" checked /><span class="sw"></span></label>
         <button id="openAnatomy" class="studio-button">Open 3D anatomy viewer ↗</button>
-        <p class="style-note">Tracks up to four visible people. Alignment is estimated.</p>
+        <p class="style-note">Tracks up to 5 visible people with segmentation clipping. Alignment is estimated.</p>
       </div>
       <div class="divider"></div>
       <div class="ctrl">

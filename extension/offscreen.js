@@ -237,7 +237,8 @@ let bgPort = null;
 function connectBg() {
   bgPort = chrome.runtime.connect({ name: "gaze3d-offscreen" });
   bgPort.onMessage.addListener((msg) => {
-    handleFrame(msg);
+    if (msg && msg.type === "pose") handlePoseV5(msg);
+    else handleFrame(msg);
   });
   bgPort.onDisconnect.addListener(() => {
     setTimeout(connectBg, 250);
@@ -526,5 +527,84 @@ async function handleFrame(msg) {
         faces: [],
       });
     } catch {}
+  }
+}
+
+// BodyParts3D v5 pose + segmentation mask handler for extension/anatomy.js
+let poseV5Promise = null;
+let poseV5Delegate = "GPU";
+function getPoseV5() {
+  poseV5Promise ||= (async () => {
+    const files = await FilesetResolver.forVisionTasks(chrome.runtime.getURL("vendor/wasm"));
+    const opts = (delegate) => ({
+      baseOptions: { modelAssetPath: chrome.runtime.getURL("vendor/pose_landmarker_lite.task"), delegate },
+      runningMode: "VIDEO",
+      numPoses: 5,
+      outputSegmentationMasks: true,
+    });
+    return PoseLandmarker.createFromOptions(files, opts(poseV5Delegate)).catch(() =>
+      PoseLandmarker.createFromOptions(files, opts("CPU"))
+    );
+  })().catch((e) => {
+    poseV5Promise = null;
+    throw e;
+  });
+  return poseV5Promise;
+}
+
+async function handlePoseV5(msg) {
+  const reply = { clientId: msg.clientId, gen: msg.gen };
+  try {
+    const det = await getPoseV5();
+    const faceDet = await getLandmarker(6).catch(() => null);
+    const bmp = await createImageBitmap(await (await fetch(msg.dataUrl)).blob());
+    lastTs = Math.max(lastTs + 1, Math.round(performance.now()));
+    det.detectForVideo(bmp, lastTs, (res) => {
+      reply.people = (res.landmarks || []).map((lms, i) => {
+        const m = res.segmentationMasks[i];
+        const src = m.getAsFloat32Array();
+        const mw = 192, mh = 192;
+        const mask = new Array(mw * mh);
+        for (let y = 0; y < mh; y++) {
+          for (let x = 0; x < mw; x++) {
+            mask[y * mw + x] = (src[Math.floor((y * m.height) / mh) * m.width + Math.floor((x * m.width) / mw)] * 255) | 0;
+          }
+        }
+        const wl = res.worldLandmarks[i];
+        const torso = (p, ky) =>
+          Math.hypot(p[11].x + p[12].x - p[23].x - p[24].x, (p[11].y + p[12].y - p[23].y - p[24].y) * ky);
+        const zs = torso(lms, m.height / m.width) / (torso(wl, 1) || 1);
+        return {
+          empty: !mask.some((v) => v > 127),
+          mw,
+          mh,
+          mask: btoa(String.fromCharCode(...mask)),
+          lm: lms.map((l, j) => ({ p: [l.x, l.y, wl[j].z * zs], v: l.visibility ?? 0 })),
+        };
+      });
+    });
+    // Fallback to CPU if GPU returns all-zero masks
+    if (poseV5Delegate === "GPU" && reply.people && reply.people.length && reply.people.every((p) => p.empty)) {
+      poseV5Delegate = "CPU";
+      poseV5Promise = null;
+      try { det.close(); } catch {}
+      bmp.close();
+      return handlePoseV5(msg);
+    }
+    if (faceDet && reply.people) {
+      lastTs += 1;
+      const faces = faceDet.detectForVideo(bmp, lastTs).faceLandmarks || [];
+      for (const p of reply.people) {
+        const nose = p.lm[0].p;
+        const f = faces.find((q) => Math.hypot(q[1].x - nose[0], q[1].y - nose[1]) < 0.06);
+        for (const i of [454, 234, 10, 152]) {
+          p.lm.push(f ? { p: [f[i].x, f[i].y, nose[2] + f[i].z - f[1].z], v: 1 } : { p: nose, v: 0 });
+        }
+      }
+    }
+    bmp.close();
+    bgPort.postMessage({ ...reply, ok: true });
+  } catch (e) {
+    bgPort.postMessage({ ...reply, ok: false, error: String(e), people: [] });
   }
 }

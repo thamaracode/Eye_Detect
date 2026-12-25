@@ -28,14 +28,14 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["gaze_history.js", "anatomy_renderer.js", "anatomy_tracking.js", "content.js"],
+      "js": ["gaze_history.js", "anatomy_renderer.js", "anatomy_tracking.js", "content.js", "anatomy.js"],
       "run_at": "document_idle",
       "all_frames": true
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["anatomy/model.json", "anatomy/skeleton.bin", "anatomy/deep.bin", "anatomy/surface.bin", "anatomy/organs.bin", "anatomy/eyes.bin"],
+      "resources": ["anatomy/body.json", "anatomy/body.bin", "anatomy/model.json", "anatomy/skeleton.bin", "anatomy/deep.bin", "anatomy/surface.bin", "anatomy/organs.bin", "anatomy/eyes.bin"],
       "matches": ["<all_urls>"]
     }
   ],
