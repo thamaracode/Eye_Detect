@@ -33,6 +33,7 @@ document.getElementById("openAnatomy").addEventListener("click", () => {
   chrome.tabs.create({ url: chrome.runtime.getURL("anatomy.html") });
 });
 document.getElementById("anatomyPlay").addEventListener("click", () => {
+  fields.anatomy.checked = true;
   chrome.storage.sync.set({
     anatomy: true,
     anatomyEnabled: false,

@@ -199,7 +199,16 @@
     draw();
   }
   let loading = false;
-  function apply(c) { if ("anatomyPlay" in c && loading) playAt = performance.now(); if ("anatomyReveal" in c) playAt = 0; Object.assign(cfg, c); if (cfg.anatomy && !loading) { loading = true; init().catch((e) => (status = "Error: " + e)); } }
+  function apply(c) {
+    if ("anatomyPlay" in c && c.anatomyPlay && loading) playAt = performance.now();
+    if ("anatomyReveal" in c) playAt = 0;
+    Object.assign(cfg, c);
+    if (cfg.anatomy && !loading) {
+      loading = true;
+      if (c.anatomyPlay) playAt = performance.now();
+      init().catch((e) => (status = "Error: " + e));
+    }
+  }
   chrome.storage.sync.get(cfg, apply);
   chrome.storage.onChanged.addListener((ch) => apply(Object.fromEntries(Object.entries(ch).filter(([k]) => k in cfg).map(([k, v]) => [k, v.newValue]))));
   chrome.runtime.onMessage.addListener((m, _s, reply) => { if (m.type === "ANATOMY_STATUS" && video) reply(status); });
