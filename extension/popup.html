@@ -21,15 +21,17 @@
 
     <section class="controls">
       <div class="anatomy-controls">
-        <div class="ctrl-head"><strong>Anatomy Overlay (v5 BodyParts3D)</strong><span>WebGL2</span></div>
+        <div class="ctrl-head"><strong>Full X-Ray &amp; Anatomy Filter</strong><span>WebGL2</span></div>
+        <button id="fullXrayBtn" type="button" class="studio-button">⚡ Toggle Full X-Ray View</button>
         <label class="toggle"><span>Overlay anatomy on video</span><input type="checkbox" id="anatomy" /><span class="sw"></span></label>
         <label class="style-label" for="anatomyMode">Mode</label>
         <select id="anatomyMode">
+          <option value="xray">Full X-Ray Filter (Radiographic)</option>
           <option value="skeleton">Full body (bones + muscles)</option>
           <option value="bones">Skeleton without muscles</option>
           <option value="skull">Head only</option>
         </select>
-        <label class="toggle"><span>Blue X-ray tint</span><input type="checkbox" id="anatomyXray" /><span class="sw"></span></label>
+        <label class="toggle"><span>Radiographic X-ray shader</span><input type="checkbox" id="anatomyXray" /><span class="sw"></span></label>
         <div class="ctrl"><div class="ctrl-head"><span>Overlay opacity</span><strong id="valAnatomyOpacity">85%</strong></div>
           <input type="range" id="anatomyOpacity" min="0.2" max="1" step="0.05" value="0.85" /></div>
         <div class="ctrl"><div class="ctrl-head"><span>Muscle reveal</span><strong id="valAnatomyReveal">100%</strong></div>

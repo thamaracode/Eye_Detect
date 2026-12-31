@@ -642,12 +642,49 @@ async function handlePoseV5(msg) {
     if (faceDet && reply.people.length) {
       try {
         lastTs = Math.max(lastTs + 1, Math.round(performance.now()));
-        const faces = faceDet.detectForVideo(bmp, lastTs).faceLandmarks || [];
+        const fRes = faceDet.detectForVideo(bmp, lastTs);
+        const faces = fRes.faceLandmarks || [];
+        const mats = fRes.facialTransformationMatrixes || [];
+        const blends = fRes.faceBlendshapes || [];
         for (const p of reply.people) {
           const nose = p.lm[0].p;
-          const f = faces.find((q) => Math.hypot(q[1].x - nose[0], q[1].y - nose[1]) < 0.08);
+          const fi = faces.findIndex((q) => Math.hypot(q[1].x - nose[0], q[1].y - nose[1]) < 0.085);
+          const f = fi >= 0 ? faces[fi] : null;
           for (const i of [454, 234, 10, 152]) {
             p.lm.push(f ? { p: [f[i].x, f[i].y, nose[2] + f[i].z - f[1].z], v: 1 } : { p: nose, v: 0 });
+          }
+          if (f) {
+            let yaw = 0, pitch = 0, roll = 0, jawOpen = 0;
+            const mat = mats[fi]?.data;
+            if (mat && mat.length >= 11) {
+              const R = headRotation(mat);
+              yaw = Math.atan2(R[2], R[8]) * 180 / Math.PI;
+              pitch = Math.asin(Math.max(-1, Math.min(1, -R[5]))) * 180 / Math.PI;
+              roll = Math.atan2(R[3], R[4]) * 180 / Math.PI;
+            }
+            const cats = blends[fi]?.categories || [];
+            const jawCat = cats.find((c) => c.categoryName === "jawOpen");
+            if (jawCat) jawOpen = jawCat.score;
+            const iod = Math.hypot((f[263].x - f[33].x) * bmp.width, (f[263].y - f[33].y) * bmp.height);
+            const rangeCm = iod > 2 ? Math.round((6.3 * 0.9 * Math.max(bmp.width, bmp.height)) / iod) : 0;
+            p.faceHud = {
+              yaw: Number(yaw.toFixed(1)),
+              pitch: Number(pitch.toFixed(1)),
+              roll: Number(roll.toFixed(1)),
+              jawOpen: Number(jawOpen.toFixed(3)),
+              rangeCm,
+              pts: {
+                forehead: [f[10].x, f[10].y],
+                chin: [f[152].x, f[152].y],
+                nose: [f[1].x, f[1].y],
+                leftEye: [f[263].x, f[263].y],
+                rightEye: [f[33].x, f[33].y],
+                mouthL: [f[291].x, f[291].y],
+                mouthR: [f[61].x, f[61].y],
+                cheekL: [f[454].x, f[454].y],
+                cheekR: [f[234].x, f[234].y],
+              },
+            };
           }
         }
       } catch {

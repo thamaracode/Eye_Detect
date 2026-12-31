@@ -41,6 +41,18 @@ document.getElementById("anatomyPlay").addEventListener("click", () => {
     anatomyPlay: Date.now(),
   });
 });
+document.getElementById("fullXrayBtn").addEventListener("click", () => {
+  const turningOn = !(fields.anatomy.checked && (fields.anatomyMode.value === "xray" || fields.anatomyXray.checked));
+  fields.anatomy.checked = turningOn;
+  if (turningOn) {
+    fields.anatomyMode.value = "xray";
+    fields.anatomyXray.checked = true;
+    fields.anatomyOpacity.value = "0.95";
+  } else {
+    fields.anatomyXray.checked = false;
+  }
+  saveSettings();
+});
 
 const fields = {
   enabled: document.getElementById("enabled"),

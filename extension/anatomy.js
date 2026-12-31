@@ -2,8 +2,9 @@
 (() => {
   const cfg = { anatomy: false, anatomyMode: "skeleton", anatomyOpacity: 0.85, anatomyXray: false, anatomyReveal: 1, anatomyPlay: 0 };
   let playAt = 0;
-  let port, gl, prog, canvas, data, meshes, maskTex, video, busy = false, sent = 0, gen = 0, lastT = 0;
+  let port, gl, prog, canvas, hudCanvas, hudCtx, data, meshes, maskTex, video, busy = false, sent = 0, gen = 0, lastT = 0;
   let people = [], status = "off", lastDraw = 0, ready = false;
+  const sparkHistory = [];
   const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
   const mid = (a, b) => [(a[0]+b[0])/2, (a[1]+b[1])/2, (a[2]+b[2])/2];
   const len = (a) => Math.hypot(...a) || 1e-6;
@@ -64,7 +65,10 @@
     const bin = await (await fetch(chrome.runtime.getURL("anatomy/body.bin"))).arrayBuffer();
     canvas = document.createElement("canvas");
     canvas.style.cssText = "position:fixed;pointer-events:none;z-index:2147483645";
-    gl = canvas.getContext("webgl2", { powerPreference: "high-performance" });
+    hudCanvas = document.createElement("canvas");
+    hudCanvas.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646";
+    hudCtx = hudCanvas.getContext("2d");
+    gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, powerPreference: "high-performance" });
     prog = gl.createProgram();
     const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, "#version 300 es\nprecision highp float;\n" + src); gl.compileShader(s); gl.attachShader(prog, s); };
     sh(gl.VERTEX_SHADER, `in vec3 pos, nrm, skin; in vec4 info; uniform mat4 B[14]; uniform float V[14]; uniform vec2 size;
@@ -86,6 +90,16 @@
         vec3 L=normalize(vec3(-.45,-.6,-.65));
         float d=clamp((dot(N,L)+.35)/1.35,0.,1.), fill=max(dot(N,normalize(vec3(.8,.1,-.5))),0.), rim=pow(1.+min(N.z,0.),3.);
         float spec=pow(max(dot(N,normalize(L+vec3(0,0,-1))),0.), mus?30.:50.);
+        if(xray>.5){
+          float fres=pow(1.+min(N.z,0.),1.65);
+          float density=clamp(.22+.58*d*inf.x+.24*spec,0.,1.);
+          vec3 deep=vec3(.50,.36,.84);
+          vec3 core=vec3(.93,.89,1.);
+          vec3 xc=mix(deep,core,clamp(fres*1.18+.36*d,0.,1.))*(.52+.96*fres+.42*d);
+          float a=clamp((fres*.88+.24*density)*m,0.,0.95);
+          o=vec4(xc*a, a);
+          return;
+        }
         vec3 c=vec3(.94,.88,.74);
         if(mus){
           float q=inf.y*.85, f=mix(sin(q+sin(inf.z*14.)*1.1)*.5+.5, .5, smoothstep(.6,1.8,fwidth(q)));
@@ -94,7 +108,6 @@
         }
         c=c*mix(.4,1.,inf.x)*(.28+.85*d+.22*fill) + spec*(mus?.3:.22) + rim*vec3(.2,.13,.13);
         if(mus && cut>1.) c+=vec3(1.,.75,.45)*exp(-(src.z-cut)/14.);
-        if(xray>.5) c=vec3(.3,.7,1.)*(rim+.2+.6*d*inf.x);
         o=vec4(c*m, m);
       }`);
     gl.linkProgram(prog);
@@ -143,6 +156,110 @@
     port.onDisconnect.addListener(() => { port = null; busy = false; });
   }
   const grab = document.createElement("canvas");
+  function drawXrayHud(W, H, isXray) {
+    if (!hudCanvas || !hudCtx) return;
+    if (!isXray) {
+      hudCanvas.style.display = "none";
+      return;
+    }
+    const parent = document.fullscreenElement || document.documentElement;
+    if (hudCanvas.parentNode !== parent) parent.appendChild(hudCanvas);
+    Object.assign(hudCanvas.style, {
+      display: "",
+      left: canvas.style.left,
+      top: canvas.style.top,
+      width: canvas.style.width,
+      height: canvas.style.height,
+    });
+    if (hudCanvas.width !== W || hudCanvas.height !== H) {
+      hudCanvas.width = W;
+      hudCanvas.height = H;
+    }
+    hudCtx.clearRect(0, 0, W, H);
+    const scale = Math.max(0.75, Math.min(1.6, Math.min(W, H) / 720));
+    let primaryHud = null;
+
+    for (const person of people) {
+      const fh = person.faceHud;
+      if (!fh || !fh.pts) continue;
+      if (!primaryHud) primaryHud = fh;
+      const pt = (k) => [fh.pts[k][0] * W, fh.pts[k][1] * H];
+      const fhP = pt("forehead"), chP = pt("chin"), nP = pt("nose");
+      const lEye = pt("leftEye"), rEye = pt("rightEye");
+      const mL = pt("mouthL"), mR = pt("mouthR");
+      const cL = pt("cheekL"), cR = pt("cheekR");
+
+      hudCtx.save();
+      hudCtx.strokeStyle = "rgba(245, 248, 255, 0.55)";
+      hudCtx.lineWidth = Math.max(1, 1.1 * scale);
+      hudCtx.beginPath();
+      // Vertical face symmetry axis
+      hudCtx.moveTo(fhP[0], fhP[1]); hudCtx.lineTo(nP[0], nP[1]); hudCtx.lineTo(chP[0], chP[1]);
+      // Horizontal eye & cheek alignment axis
+      hudCtx.moveTo(cR[0], cR[1]); hudCtx.lineTo(rEye[0], rEye[1]); hudCtx.lineTo(lEye[0], lEye[1]); hudCtx.lineTo(cL[0], cL[1]);
+      // Mouth axis
+      hudCtx.moveTo(mR[0], mR[1]); hudCtx.lineTo(mL[0], mL[1]);
+      hudCtx.stroke();
+
+      // Tiny crisp white square landmark markers (matching reference X-ray HUD)
+      const sq = Math.max(4, Math.round(5 * scale));
+      hudCtx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      hudCtx.fillStyle = "rgba(20, 16, 36, 0.45)";
+      for (const [x, y] of [fhP, chP, nP, lEye, rEye, mL, mR, cL, cR]) {
+        hudCtx.fillRect(x - sq / 2, y - sq / 2, sq, sq);
+        hudCtx.strokeRect(x - sq / 2, y - sq / 2, sq, sq);
+      }
+      hudCtx.restore();
+    }
+
+    if (primaryHud) {
+      sparkHistory.push(primaryHud.jawOpen);
+      if (sparkHistory.length > 48) sparkHistory.shift();
+      const pad = Math.round(18 * scale);
+      const boxW = Math.round(142 * scale);
+      const boxX = W - boxW - pad;
+      const boxY = Math.round(H * 0.16);
+      const lh = Math.round(18 * scale);
+
+      hudCtx.save();
+      hudCtx.font = `600 ${Math.round(11 * scale)}px "JetBrains Mono", ui-monospace, monospace`;
+      hudCtx.textAlign = "right";
+      const rows = [
+        ["YAW", `${primaryHud.yaw >= 0 ? "+" : ""}${primaryHud.yaw.toFixed(1)}°`],
+        ["PITCH", `${primaryHud.pitch >= 0 ? "+" : ""}${primaryHud.pitch.toFixed(1)}°`],
+        ["ROLL", `${primaryHud.roll >= 0 ? "+" : ""}${primaryHud.roll.toFixed(1)}°`],
+        ["JAW", `${Math.round(primaryHud.jawOpen * 100)}%`],
+        ["RANGE", primaryHud.rangeCm ? `${primaryHud.rangeCm}cm` : "—"],
+      ];
+      rows.forEach(([k, v], idx) => {
+        const y = boxY + idx * lh;
+        hudCtx.fillStyle = "rgba(225, 220, 255, 0.68)";
+        hudCtx.textAlign = "left";
+        hudCtx.fillText(k, boxX, y);
+        hudCtx.fillStyle = "rgba(255, 255, 255, 0.96)";
+        hudCtx.textAlign = "right";
+        hudCtx.fillText(v, boxX + boxW, y);
+      });
+
+      // Subtle jaw/motion waveform sparkline below telemetry
+      if (sparkHistory.length > 2) {
+        const sy = boxY + rows.length * lh + Math.round(12 * scale);
+        const sh = Math.round(22 * scale);
+        hudCtx.strokeStyle = "rgba(218, 205, 255, 0.85)";
+        hudCtx.lineWidth = Math.max(1, 1.2 * scale);
+        hudCtx.beginPath();
+        sparkHistory.forEach((val, i) => {
+          const x = boxX + (i / (sparkHistory.length - 1)) * boxW;
+          const y = sy + sh - Math.min(1, val) * sh;
+          if (i === 0) hudCtx.moveTo(x, y);
+          else hudCtx.lineTo(x, y);
+        });
+        hudCtx.stroke();
+      }
+      hudCtx.restore();
+    }
+  }
+
   function draw() {
     const r = video.getBoundingClientRect();
     const k = Math.min(r.width / video.videoWidth, r.height / video.videoHeight);
@@ -153,11 +270,18 @@
     const W = Math.round(w * devicePixelRatio), H = Math.round(h * devicePixelRatio);
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
     gl.viewport(0, 0, W, H); gl.clear(gl.COLOR_BUFFER_BIT);
+    const isXray = cfg.anatomyXray || cfg.anatomyMode === "xray";
     canvas.style.opacity = cfg.anatomyOpacity;
     const reveal = playAt ? Math.min(1, (performance.now() - playAt) / 4000) : cfg.anatomyReveal;
     gl.uniform2f(U.size, W, H); gl.uniform1f(U.cut, 1750 * (1 - reveal));
-    gl.uniform1f(U.xray, cfg.anatomyXray ? 1 : 0); gl.uniform1f(U.headOnly, cfg.anatomyMode === "skull" ? 1 : 0);
-    gl.uniform1f(U.muscles, cfg.anatomyMode === "bones" || cfg.anatomyXray || reveal <= 0 ? 0 : 1);
+    gl.uniform1f(U.xray, isXray ? 1 : 0); gl.uniform1f(U.headOnly, cfg.anatomyMode === "skull" ? 1 : 0);
+    gl.uniform1f(U.muscles, cfg.anatomyMode === "bones" || isXray || reveal <= 0 ? 0 : 1);
+    if (isXray) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.disable(gl.BLEND);
+    }
     const now = performance.now(), dt = Math.min(100, now - (lastDraw || now));
     lastDraw = now;
     for (const person of people) {
@@ -174,8 +298,10 @@
       gl.uniformMatrix4fv(U.B, false, B); gl.uniform1fv(U.V, V);
       gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
     }
+    drawXrayHud(W, H, isXray);
     // required label, drawn as a DOM tooltip-free badge
-    badge.style.cssText = `position:fixed;left:${r.left + 8}px;top:${r.top + 8}px;z-index:2147483646;pointer-events:none;background:#000a;color:#fff;font:12px sans-serif;padding:3px 7px`;
+    badge.textContent = isXray ? "FULL X-RAY VIEW · Radiographic Skeleton" : "Estimated anatomical overlay";
+    badge.style.cssText = `position:fixed;left:${r.left + 8}px;top:${r.top + 8}px;z-index:2147483646;pointer-events:none;background:#0a0814aa;color:#ebe6ff;font:600 11px ui-monospace,monospace;padding:3px 8px;border:1px solid #a78bfa55;border-radius:4px`;
     if (badge.parentNode !== parent) parent.appendChild(badge);
   }
   const badge = Object.assign(document.createElement("div"), { textContent: "Estimated anatomical overlay" });
@@ -184,7 +310,14 @@
     if (!ready) return;
     const vids = [...document.querySelectorAll("video")].filter((v) => v.readyState >= 2 && v.clientWidth > 120);
     video = vids.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
-    if (!cfg.anatomy || !video) { canvas.style.display = "none"; badge.remove(); people = []; status = cfg.anatomy ? "No video" : "off"; return; }
+    if (!cfg.anatomy || !video) {
+      canvas.style.display = "none";
+      if (hudCanvas) hudCanvas.style.display = "none";
+      badge.remove();
+      people = [];
+      status = cfg.anatomy ? "No video" : "off";
+      return;
+    }
     if (video.seeking || Math.abs(video.currentTime - lastT) > 1) { gen++; people = []; }
     lastT = video.currentTime;
     if ((!busy || now - sent > 3000) && now - sent > 33 && !video.seeking) {

@@ -5,6 +5,8 @@
  * 3D gaze hairlines, target reticles, depth rings, eye inset, and telemetry HUD.
  */
 
+import { RadiographicXrayRenderer } from "./xray_renderer.js";
+
 const VISION_ROOT = "/assets/vision";
 
 const LEFT_IRIS = 468;
@@ -72,6 +74,8 @@ export class LocalGpuGazePlayer {
     this.lastObjects = [];
     this.objectInit = null;
     this.objectRetryAt = 0;
+    this.xrayRenderer = null;
+    this.xrayInitAttempted = false;
     this.vision = null;
     this.fileset = null;
     this.lastObjectAt = -Infinity;
@@ -340,7 +344,15 @@ export class LocalGpuGazePlayer {
     }
 
     this._recordUnifiedEvents(faces, now / 1000);
-    this._render(faces, cfg, this.lastObjects);
+    if (cfg.showXray && !this.xrayRenderer && !this.xrayInitAttempted && this.vision && this.fileset) {
+      this.xrayInitAttempted = true;
+      const xr = new RadiographicXrayRenderer();
+      this.xrayRenderer = xr;
+      xr.init(this.vision, this.fileset).catch((err) => {
+        console.warn("X-Ray renderer init warning:", err);
+      });
+    }
+    this._render(faces, cfg, this.lastObjects, result, now);
   }
 
   _associateObjects(faces, objects) {
@@ -755,12 +767,16 @@ export class LocalGpuGazePlayer {
     ctx.restore();
   }
 
-  _render(faces, cfg, objects = []) {
+  _render(faces, cfg, objects = [], faceResult = null, now = performance.now()) {
     const ctx = this.ctx;
     const w = this.canvas.width;
     const h = this.canvas.height;
     const scale = Math.max(0.6, Math.min(1.5, Math.min(w, h) / 720));
     ctx.clearRect(0, 0, w, h);
+
+    if (cfg.showXray && this.xrayRenderer) {
+      this.xrayRenderer.renderToContext(ctx, this.video, faceResult, w, h, now);
+    }
 
     if (cfg.showHeatmap) {
       this._renderHeatmap(ctx, w, h);

@@ -530,6 +530,7 @@ def health():
 
 
 app.mount("/assets/vision", StaticFiles(directory=os.path.join(BASE_DIR, "extension", "vendor")), name="vision")
+app.mount("/assets/anatomy", StaticFiles(directory=os.path.join(BASE_DIR, "extension", "anatomy")), name="anatomy")
 
 if os.path.isdir(FRONTEND_DIR):
     app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")

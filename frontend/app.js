@@ -123,6 +123,7 @@ const showDepthRingsEl = document.getElementById("showDepthRings");
 const showReticleEl = document.getElementById("showReticle");
 const enableObjectsEl = document.getElementById("enableObjects");
 const showHeatmapEl = document.getElementById("showHeatmap");
+const showXrayEl = document.getElementById("showXray");
 
 let selectedFile = null;
 let previewObjectUrl = null;
@@ -161,6 +162,7 @@ function getLiveConfig() {
     showReticle: showReticleEl.checked,
     enableObjects: enableObjectsEl.checked,
     showHeatmap: showHeatmapEl.checked,
+    showXray: showXrayEl ? showXrayEl.checked : false,
   };
 }
 
