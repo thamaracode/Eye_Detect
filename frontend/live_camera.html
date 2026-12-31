@@ -3,21 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GAZE 3D — Live Camera View</title>
+  <title>GAZE 3D — Live X-Ray Camera</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #07090f;
-      --panel: rgba(13, 18, 30, 0.82);
+      --bg: #05070c;
+      --panel: rgba(12, 14, 24, 0.78);
       --border: rgba(255, 255, 255, 0.14);
-      --text: #eef3fb;
-      --muted: #93a4bd;
-      --cyan: #46cdf5;
+      --text: #f0f4fc;
+      --muted: #9aa7bf;
       --violet: #c4b5fd;
-      --gold: #f8b946;
-      --rose: #fb7185;
+      --cyan: #46cdf5;
       --green: #34d399;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -35,15 +33,12 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      background: radial-gradient(circle at 50% 35%, #111829 0%, #05070c 80%);
+      background: #040509;
     }
-    .cam-wrap {
+    .viewport {
       position: relative;
       width: 100%;
       height: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
       overflow: hidden;
     }
     video, canvas {
@@ -53,15 +48,15 @@
       height: 100%;
       object-fit: contain;
     }
-    .mirrored video, .mirrored canvas {
+    #camVideo.mirrored {
       transform: scaleX(-1);
     }
-    canvas {
+    #xrayCanvas, #hudCanvas {
       pointer-events: none;
     }
 
-    /* Top Header Bar */
-    .top-hud {
+    /* Top Minimal Bar */
+    .top-bar {
       position: fixed;
       top: 14px;
       left: 16px;
@@ -70,44 +65,28 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       pointer-events: none;
     }
-    .top-hud > * { pointer-events: auto; }
+    .top-bar > * { pointer-events: auto; }
     .brand-pill {
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 8px 14px;
+      gap: 9px;
+      padding: 7px 14px;
       border-radius: 999px;
       background: var(--panel);
       backdrop-filter: blur(12px);
       border: 1px solid var(--border);
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
     }
-    .live-dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
+    .dot {
+      width: 8px; height: 8px; border-radius: 50%;
       background: var(--green);
       box-shadow: 0 0 10px var(--green);
-      animation: pulse 1.8s infinite;
     }
-    .live-dot.off {
-      background: #64748b;
-      box-shadow: none;
-      animation: none;
-    }
-    @keyframes pulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.85); }
-    }
-    .brand-title {
-      font-weight: 700;
-      font-size: 13px;
-      letter-spacing: 0.04em;
-    }
-    .brand-title span { color: var(--cyan); }
+    .dot.off { background: #64748b; box-shadow: none; }
+    .brand-title { font-weight: 700; font-size: 12px; letter-spacing: 0.05em; }
+    .brand-title span { color: var(--violet); }
     .status-mono {
       font-family: "JetBrains Mono", monospace;
       font-size: 11px;
@@ -115,21 +94,15 @@
       padding-left: 8px;
       border-left: 1px solid var(--border);
     }
-
-    .right-tools {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
+    .right-tools { display: flex; align-items: center; gap: 8px; }
     .select-cam {
       background: var(--panel);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 999px;
-      padding: 7px 12px;
+      padding: 6px 12px;
       font-size: 12px;
       backdrop-filter: blur(12px);
-      outline: none;
       max-width: 210px;
     }
     .link-btn {
@@ -138,18 +111,14 @@
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 999px;
-      padding: 7px 12px;
+      padding: 6px 12px;
       font-size: 12px;
       font-weight: 600;
       backdrop-filter: blur(12px);
-      transition: background 140ms ease, border-color 140ms ease;
     }
-    .link-btn:hover {
-      background: rgba(255, 255, 255, 0.12);
-      border-color: rgba(255, 255, 255, 0.3);
-    }
+    .link-btn:hover { background: rgba(255, 255, 255, 0.12); }
 
-    /* Bottom Floating Interactive Dock */
+    /* Bottom Dock */
     .dock {
       position: fixed;
       bottom: 18px;
@@ -161,12 +130,12 @@
       align-items: center;
       justify-content: center;
       gap: 6px;
-      padding: 8px 10px;
+      padding: 7px 10px;
       border-radius: 999px;
       background: var(--panel);
       backdrop-filter: blur(14px);
       border: 1px solid var(--border);
-      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
       max-width: calc(100vw - 24px);
     }
     .pill-btn {
@@ -180,23 +149,22 @@
       letter-spacing: 0.03em;
       background: rgba(255, 255, 255, 0.07);
       color: var(--text);
-      transition: all 140ms ease;
-      white-space: nowrap;
+      transition: all 120ms ease;
     }
     .pill-btn:hover { background: rgba(255, 255, 255, 0.16); }
-    .pill-btn.active-cyan { background: var(--cyan); color: #051018; border-color: var(--cyan); }
     .pill-btn.active-violet { background: var(--violet); color: #120b24; border-color: var(--violet); }
-    .pill-btn.active-gold { background: var(--gold); color: #1b1203; border-color: var(--gold); }
-    .pill-btn.active-rose { background: var(--rose); color: #1f060c; border-color: var(--rose); }
+    .pill-btn.active-cyan { background: var(--cyan); color: #051018; border-color: var(--cyan); }
     .pill-btn.active-green { background: var(--green); color: #041811; border-color: var(--green); }
-    .dock-sep {
-      width: 1px;
-      height: 20px;
-      background: var(--border);
-      margin: 0 2px;
+    .sep { width: 1px; height: 20px; background: var(--border); margin: 0 2px; }
+    .slider-wrap {
+      display: flex; align-items: center; gap: 6px;
+      padding: 0 6px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 10px;
+      color: var(--muted);
     }
+    .slider-wrap input[type="range"] { width: 72px; accent-color: var(--violet); }
 
-    /* Center Start Prompt (if permission needed or stopped) */
     .start-overlay {
       position: fixed;
       inset: 0;
@@ -205,8 +173,8 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 14px;
-      background: rgba(7, 9, 15, 0.72);
+      gap: 12px;
+      background: rgba(5, 7, 12, 0.78);
       backdrop-filter: blur(8px);
       text-align: center;
       padding: 20px;
@@ -219,73 +187,71 @@
       padding: 13px 26px;
       font-size: 14px;
       font-weight: 700;
-      background: linear-gradient(135deg, #46cdf5, #a78bfa);
+      background: linear-gradient(135deg, #c4b5fd, #46cdf5);
       color: #07090f;
-      box-shadow: 0 8px 30px rgba(70, 205, 245, 0.35);
-      transition: transform 140ms ease;
-    }
-    .start-cta:hover { transform: scale(1.03); }
-    .start-sub {
-      color: var(--muted);
-      font-size: 13px;
-      max-width: 440px;
-      line-height: 1.5;
     }
     .err-msg {
       color: #fca5a5;
       font-family: "JetBrains Mono", monospace;
       font-size: 12px;
-      max-width: 480px;
+      max-width: 460px;
     }
   </style>
 </head>
 <body>
-  <div id="stage" class="stage">
-    <div id="camWrap" class="cam-wrap">
-      <video id="camVideo" autoplay muted playsinline></video>
-      <canvas id="camCanvas"></canvas>
+  <div class="stage">
+    <div id="viewport" class="viewport">
+      <video id="camVideo" class="mirrored" autoplay muted playsinline></video>
+      <canvas id="xrayCanvas"></canvas>
+      <canvas id="hudCanvas"></canvas>
     </div>
 
-    <div class="top-hud">
+    <div class="top-bar">
       <div class="brand-pill">
-        <span id="liveDot" class="live-dot off"></span>
-        <span class="brand-title">GAZE<span>3D</span> · LIVE CAMERA</span>
-        <span id="statusText" class="status-mono">Initializing camera…</span>
+        <span id="liveDot" class="dot off"></span>
+        <span class="brand-title">GAZE3D · <span>LIVE X-RAY CAMERA</span></span>
+        <span id="statusText" class="status-mono">Loading X-Ray Engine…</span>
       </div>
       <div class="right-tools">
         <select id="cameraSelect" class="select-cam" title="Select camera"></select>
-        <a href="/" class="link-btn">← Full Studio</a>
+        <a href="/" class="link-btn">← Studio</a>
       </div>
     </div>
 
     <div id="startOverlay" class="start-overlay">
-      <button id="startBtn" type="button" class="start-cta">📷 Start Live Camera</button>
-      <p class="start-sub">Real-time 3D Eye Gaze, Full Radiographic X-Ray Skeleton, Object Lock-On &amp; Live Heatmap — running locally on WebGL GPU.</p>
+      <button id="startBtn" type="button" class="start-cta">📷 Start Live X-Ray Camera</button>
+      <p style="color:var(--muted);font-size:13px;max-width:420px;">
+        Full-frame 60 FPS Radiographic X-Ray Skull + Face Axis HUD — no hand gestures needed.
+      </p>
       <p id="errMsg" class="err-msg"></p>
     </div>
 
     <div class="dock">
-      <button id="btnToggleCam" type="button" class="pill-btn active-green">● CAM ON</button>
-      <div class="dock-sep"></div>
-      <button id="btnGaze" type="button" class="pill-btn active-cyan">GAZE</button>
-      <button id="btnStyle" type="button" class="pill-btn">STYLE: ASTRA</button>
-      <button id="btnXray" type="button" class="pill-btn">X-RAY</button>
-      <button id="btnObjects" type="button" class="pill-btn active-gold">OBJECTS</button>
-      <button id="btnHeatmap" type="button" class="pill-btn">HEATMAP</button>
-      <button id="btnHud" type="button" class="pill-btn active-cyan">HUD</button>
-      <div class="dock-sep"></div>
-      <button id="btnMirror" type="button" class="pill-btn">MIRROR</button>
+      <button id="btnCam" type="button" class="pill-btn active-green">● CAM ON</button>
+      <div class="sep"></div>
+      <button id="btnXray" type="button" class="pill-btn active-violet">X-RAY</button>
+      <button id="btnHud" type="button" class="pill-btn active-cyan">FACE HUD</button>
+      <button id="btnGaze" type="button" class="pill-btn">GAZE RAY</button>
+      <label class="slider-wrap">
+        GLOW
+        <input id="intensityRange" type="range" min="0.4" max="1.8" step="0.05" value="1.05" />
+      </label>
+      <div class="sep"></div>
+      <button id="btnMirror" type="button" class="pill-btn active-cyan">MIRROR</button>
       <button id="btnSnap" type="button" class="pill-btn">📷 SNAP</button>
       <button id="btnFs" type="button" class="pill-btn">⛶ FULL</button>
     </div>
   </div>
 
   <script type="module">
-    import { LocalGpuGazePlayer } from "./live_tracker.js";
+    import { XraySkullEngine } from "./xray_skull_engine.js";
 
-    const camWrap = document.getElementById("camWrap");
+    const VISION_ROOT = "/assets/vision";
     const camVideo = document.getElementById("camVideo");
-    const camCanvas = document.getElementById("camCanvas");
+    const xrayCanvas = document.getElementById("xrayCanvas");
+    const hudCanvas = document.getElementById("hudCanvas");
+    const hudCtx = hudCanvas.getContext("2d");
+
     const liveDot = document.getElementById("liveDot");
     const statusText = document.getElementById("statusText");
     const cameraSelect = document.getElementById("cameraSelect");
@@ -293,51 +259,254 @@
     const startBtn = document.getElementById("startBtn");
     const errMsg = document.getElementById("errMsg");
 
-    const btnToggleCam = document.getElementById("btnToggleCam");
-    const btnGaze = document.getElementById("btnGaze");
-    const btnStyle = document.getElementById("btnStyle");
+    const btnCam = document.getElementById("btnCam");
     const btnXray = document.getElementById("btnXray");
-    const btnObjects = document.getElementById("btnObjects");
-    const btnHeatmap = document.getElementById("btnHeatmap");
     const btnHud = document.getElementById("btnHud");
+    const btnGaze = document.getElementById("btnGaze");
+    const intensityRange = document.getElementById("intensityRange");
     const btnMirror = document.getElementById("btnMirror");
     const btnSnap = document.getElementById("btnSnap");
     const btnFs = document.getElementById("btnFs");
 
-    const STYLES = ["astra", "straight", "cone"];
     const state = {
-      beamStyle: "astra",
-      maxFaces: 6,
-      smoothing: 0.45,
-      eyeSensitivity: 1.2,
-      glowIntensity: 0.95,
-      showGaze: true,
-      showAllFaces: true,
-      showEyeInset: true,
-      showHud: true,
-      showDepthRings: true,
-      showReticle: true,
-      enableObjects: true,
-      showHeatmap: false,
-      showXray: false,
-      mirror: false,
+      xray: true,
+      hud: true,
+      gaze: false,
+      mirror: true,
+      intensity: 1.05,
     };
 
+    const xrayEngine = new XraySkullEngine(xrayCanvas);
+    let landmarker = null;
     let stream = null;
-    let player = null;
+    let running = false;
+    let rafId = null;
+    let lastTs = 0;
+    let fpsEma = 0;
+    let lastFrameAt = 0;
+    const sparkHistory = [];
 
-    function syncButtons() {
-      btnToggleCam.textContent = stream ? "● CAM ON" : "○ CAM OFF";
-      btnToggleCam.className = "pill-btn " + (stream ? "active-green" : "");
-      btnGaze.className = "pill-btn " + (state.showGaze ? "active-cyan" : "");
-      btnStyle.textContent = "STYLE: " + state.beamStyle.toUpperCase();
-      btnXray.className = "pill-btn " + (state.showXray ? "active-violet" : "");
-      btnObjects.className = "pill-btn " + (state.enableObjects ? "active-gold" : "");
-      btnHeatmap.className = "pill-btn " + (state.showHeatmap ? "active-rose" : "");
-      btnHud.className = "pill-btn " + (state.showHud ? "active-cyan" : "");
+    function syncUI() {
+      btnCam.textContent = stream ? "● CAM ON" : "○ CAM OFF";
+      btnCam.className = "pill-btn " + (stream ? "active-green" : "");
+      btnXray.className = "pill-btn " + (state.xray ? "active-violet" : "");
+      btnHud.className = "pill-btn " + (state.hud ? "active-cyan" : "");
+      btnGaze.className = "pill-btn " + (state.gaze ? "active-cyan" : "");
       btnMirror.className = "pill-btn " + (state.mirror ? "active-cyan" : "");
-      camWrap.classList.toggle("mirrored", state.mirror);
+      camVideo.classList.toggle("mirrored", state.mirror);
       liveDot.classList.toggle("off", !stream);
+    }
+
+    async function ensureModels() {
+      if (!xrayEngine.ready) {
+        statusText.textContent = "Loading 3D X-Ray Skull mesh…";
+        await xrayEngine.init();
+      }
+      if (!landmarker) {
+        statusText.textContent = "Loading GPU FaceLandmarker…";
+        const visionMod = await import(`${VISION_ROOT}/vision_bundle.mjs`);
+        const fileset = await visionMod.FilesetResolver.forVisionTasks(`${VISION_ROOT}/wasm`);
+        const opts = (delegate) => ({
+          baseOptions: { modelAssetPath: "/api/model/face_landmarker.task", delegate },
+          runningMode: "VIDEO",
+          numFaces: 2,
+          minFaceDetectionConfidence: 0.4,
+          minFacePresenceConfidence: 0.4,
+          minTrackingConfidence: 0.4,
+          outputFaceBlendshapes: true,
+          outputFacialTransformationMatrixes: true,
+        });
+        try {
+          landmarker = await visionMod.FaceLandmarker.createFromOptions(fileset, opts("GPU"));
+        } catch {
+          landmarker = await visionMod.FaceLandmarker.createFromOptions(fileset, opts("CPU"));
+        }
+      }
+    }
+
+    function drawHudAndGaze(result, w, h) {
+      if (hudCanvas.width !== w || hudCanvas.height !== h) {
+        hudCanvas.width = w;
+        hudCanvas.height = h;
+      }
+      hudCtx.clearRect(0, 0, w, h);
+      if (!state.hud && !state.gaze) return;
+
+      const faces = result?.faceLandmarks || [];
+      const mats = result?.facialTransformationMatrixes || [];
+      const blends = result?.faceBlendshapes || [];
+      const scale = Math.max(0.75, Math.min(1.5, Math.min(w, h) / 720));
+
+      let primaryTel = null;
+
+      for (let i = 0; i < faces.length; i++) {
+        const f = faces[i];
+        if (!f || f.length < 468) continue;
+        const pt = (idx) => [(state.mirror ? 1 - f[idx].x : f[idx].x) * w, f[idx].y * h];
+
+        const fhP = pt(10), chP = pt(152), nP = pt(1);
+        const lEye = pt(263), rEye = pt(33);
+        const mL = pt(291), mR = pt(61);
+        const cL = pt(454), cR = pt(234);
+
+        if (state.hud) {
+          hudCtx.save();
+          // Subtle dashed vertical extension above forehead & below chin (matching reference)
+          const vx = fhP[0] - chP[0], vy = fhP[1] - chP[1];
+          hudCtx.strokeStyle = "rgba(255, 255, 255, 0.32)";
+          hudCtx.lineWidth = Math.max(1, 1.0 * scale);
+          hudCtx.setLineDash([4 * scale, 4 * scale]);
+          hudCtx.beginPath();
+          hudCtx.moveTo(fhP[0] + vx * 0.35, fhP[1] + vy * 0.35);
+          hudCtx.lineTo(fhP[0], fhP[1]);
+          hudCtx.moveTo(chP[0], chP[1]);
+          hudCtx.lineTo(chP[0] - vx * 0.35, chP[1] - vy * 0.35);
+          hudCtx.stroke();
+
+          // Crisp solid face symmetry & alignment lines
+          hudCtx.setLineDash([]);
+          hudCtx.strokeStyle = "rgba(248, 250, 255, 0.58)";
+          hudCtx.lineWidth = Math.max(1, 1.15 * scale);
+          hudCtx.beginPath();
+          hudCtx.moveTo(fhP[0], fhP[1]); hudCtx.lineTo(nP[0], nP[1]); hudCtx.lineTo(chP[0], chP[1]);
+          hudCtx.moveTo(rEye[0], rEye[1]); hudCtx.lineTo(lEye[0], lEye[1]);
+          hudCtx.moveTo(mR[0], mR[1]); hudCtx.lineTo(mL[0], mL[1]);
+          hudCtx.stroke();
+
+          // Crisp hollow square landmark markers (□)
+          const sq = Math.max(5, Math.round(6 * scale));
+          hudCtx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+          hudCtx.fillStyle = "rgba(12, 10, 24, 0.45)";
+          hudCtx.lineWidth = Math.max(1, 1.2 * scale);
+          for (const [x, y] of [fhP, chP, nP, lEye, rEye, mL, mR, cL, cR]) {
+            hudCtx.fillRect(x - sq / 2, y - sq / 2, sq, sq);
+            hudCtx.strokeRect(x - sq / 2, y - sq / 2, sq, sq);
+          }
+          hudCtx.restore();
+        }
+
+        // Optional lightweight 3D white Astra sightline (zero extra ML cost!)
+        if (state.gaze && f.length > 473) {
+          const m = mats[i]?.data;
+          if (m && m.length >= 11) {
+            const li = pt(473), ri = pt(468);
+            const mx = (li[0] + ri[0]) * 0.5, my = (li[1] + ri[1]) * 0.5;
+            const gx = (state.mirror ? -m[2] : m[2]);
+            const gy = m[6];
+            const lenPx = Math.min(w, h) * 0.42;
+            const tx = mx + gx * lenPx;
+            const ty = my - gy * lenPx;
+
+            hudCtx.save();
+            hudCtx.strokeStyle = "rgba(12, 16, 24, 0.7)";
+            hudCtx.lineWidth = 3.2 * scale;
+            hudCtx.beginPath(); hudCtx.moveTo(mx, my); hudCtx.lineTo(tx, ty); hudCtx.stroke();
+            hudCtx.strokeStyle = "#f8faff";
+            hudCtx.lineWidth = 1.6 * scale;
+            hudCtx.beginPath(); hudCtx.moveTo(mx, my); hudCtx.lineTo(tx, ty); hudCtx.stroke();
+            hudCtx.beginPath(); hudCtx.arc(tx, ty, 12 * scale, 0, Math.PI * 2); hudCtx.stroke();
+            hudCtx.fillStyle = "#f8faff";
+            hudCtx.beginPath(); hudCtx.arc(tx, ty, 3.5 * scale, 0, Math.PI * 2); hudCtx.fill();
+            hudCtx.restore();
+          }
+        }
+
+        if (!primaryTel) {
+          let yaw = 0, pitch = 0, roll = 0, jawOpen = 0;
+          const m = mats[i]?.data;
+          if (m && m.length >= 11) {
+            yaw = Math.atan2(m[2], m[10]) * (180 / Math.PI) * (state.mirror ? -1 : 1);
+            pitch = Math.asin(Math.max(-1, Math.min(1, -m[6]))) * (180 / Math.PI);
+            roll = Math.atan2(m[4], m[5]) * (180 / Math.PI) * (state.mirror ? -1 : 1);
+          }
+          const cats = blends[i]?.categories;
+          if (cats) {
+            const jc = cats.find((c) => c.categoryName === "jawOpen");
+            if (jc) jawOpen = jc.score;
+          }
+          const iod = Math.hypot(lEye[0] - rEye[0], lEye[1] - rEye[1]);
+          const rangeCm = iod > 2 ? Math.round((6.3 * 0.9 * Math.max(w, h)) / iod) : 0;
+          primaryTel = { yaw, pitch, roll, jawOpen, rangeCm };
+        }
+      }
+
+      if (state.hud && primaryTel) {
+        sparkHistory.push(primaryTel.jawOpen);
+        if (sparkHistory.length > 52) sparkHistory.shift();
+
+        const pad = Math.round(22 * scale);
+        const boxW = Math.round(146 * scale);
+        const boxX = w - boxW - pad;
+        const boxY = Math.round(h * 0.16);
+        const lh = Math.round(18 * scale);
+
+        hudCtx.save();
+        // Subtle waveform sparkline ABOVE telemetry (matching reference xray_1.jpg)
+        if (sparkHistory.length > 2) {
+          const sy = boxY - Math.round(26 * scale);
+          const sh = Math.round(16 * scale);
+          hudCtx.strokeStyle = "rgba(235, 228, 255, 0.85)";
+          hudCtx.lineWidth = Math.max(1, 1.25 * scale);
+          hudCtx.beginPath();
+          sparkHistory.forEach((val, idx) => {
+            const x = boxX + (idx / (sparkHistory.length - 1)) * boxW;
+            const wave = Math.sin(idx * 0.75 + performance.now() * 0.004) * (0.14 + val * 0.45);
+            const y = sy + sh * 0.5 - wave * sh;
+            if (idx === 0) hudCtx.moveTo(x, y);
+            else hudCtx.lineTo(x, y);
+          });
+          hudCtx.stroke();
+        }
+
+        hudCtx.font = `600 ${Math.round(11 * scale)}px "JetBrains Mono", ui-monospace, monospace`;
+        const rows = [
+          ["YAW", `${primaryTel.yaw >= 0 ? "+" : ""}${primaryTel.yaw.toFixed(1)}`],
+          ["PITCH", `${primaryTel.pitch >= 0 ? "+" : ""}${primaryTel.pitch.toFixed(1)}`],
+          ["ROLL", `${primaryTel.roll >= 0 ? "+" : ""}${primaryTel.roll.toFixed(1)}`],
+          ["JAW", `${Math.round(primaryTel.jawOpen * 100)}%`],
+          ["RANGE", primaryTel.rangeCm ? `${primaryTel.rangeCm} CM` : "—"],
+          ["FPS", `${Math.round(fpsEma)}`],
+        ];
+        rows.forEach(([k, v], idx) => {
+          const y = boxY + idx * lh;
+          hudCtx.fillStyle = "rgba(220, 214, 245, 0.68)";
+          hudCtx.textAlign = "left";
+          hudCtx.fillText(k, boxX, y);
+          hudCtx.fillStyle = "rgba(255, 255, 255, 0.96)";
+          hudCtx.textAlign = "right";
+          hudCtx.fillText(v, boxX + boxW, y);
+        });
+        hudCtx.restore();
+      }
+    }
+
+    function loop() {
+      if (!running) return;
+      rafId = requestAnimationFrame(loop);
+      if (camVideo.readyState < 2 || !camVideo.videoWidth) return;
+
+      const now = performance.now();
+      if (lastFrameAt > 0) {
+        const inst = 1000 / Math.max(1, now - lastFrameAt);
+        fpsEma = fpsEma ? fpsEma * 0.88 + inst * 0.12 : inst;
+      }
+      lastFrameAt = now;
+
+      lastTs = Math.max(lastTs + 1, Math.round(now));
+      const res = landmarker.detectForVideo(camVideo, lastTs);
+      const w = camVideo.videoWidth;
+      const h = camVideo.videoHeight;
+
+      if (state.xray) {
+        xrayEngine.renderFaces(res.faceLandmarks, res.faceBlendshapes, w, h, {
+          mirror: state.mirror,
+          intensity: state.intensity,
+        });
+      } else {
+        xrayEngine.clear();
+      }
+
+      drawHudAndGaze(res, w, h);
     }
 
     async function refreshCameras() {
@@ -352,112 +521,95 @@
         opt.textContent = c.label || `Camera ${idx + 1}`;
         cameraSelect.appendChild(opt);
       });
-      if (current && cams.some((c) => c.deviceId === current)) {
-        cameraSelect.value = current;
-      }
+      if (current && cams.some((c) => c.deviceId === current)) cameraSelect.value = current;
     }
 
     function stopCamera() {
-      if (player) player.stop();
+      running = false;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
       if (stream) {
         stream.getTracks().forEach((t) => t.stop());
         stream = null;
       }
       camVideo.srcObject = null;
+      xrayEngine.clear();
+      hudCtx.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
       startOverlay.classList.remove("hidden");
       statusText.textContent = "Camera stopped";
-      syncButtons();
+      syncUI();
     }
 
     async function startCamera(deviceId) {
       errMsg.textContent = "";
       stopCamera();
-      statusText.textContent = "Requesting camera access…";
       try {
-        const videoConstraints = {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "user" }),
-        };
-        stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+        await ensureModels();
+        statusText.textContent = "Opening camera…";
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30, max: 60 },
+            ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "user" }),
+          },
+          audio: false,
+        });
         camVideo.srcObject = stream;
         await camVideo.play();
         startOverlay.classList.add("hidden");
         await refreshCameras();
-        const activeTrack = stream.getVideoTracks()[0];
-        const activeId = activeTrack?.getSettings?.().deviceId;
+        const activeId = stream.getVideoTracks()[0]?.getSettings?.().deviceId;
         if (activeId) cameraSelect.value = activeId;
 
-        if (!player) {
-          player = new LocalGpuGazePlayer(
-            camVideo,
-            camCanvas,
-            () => ({ ...state }),
-            (msg) => { statusText.textContent = msg; }
-          );
-        }
-        await player.start();
-        statusText.textContent = "LIVE · GPU Tracking Active";
-        syncButtons();
+        running = true;
+        lastFrameAt = 0;
+        statusText.textContent = "LIVE · Radiographic X-Ray Active";
+        syncUI();
+        loop();
       } catch (err) {
-        errMsg.textContent = `Camera error: ${err?.message || err}`;
-        statusText.textContent = "Camera unavailable";
+        errMsg.textContent = `Camera / Model error: ${err?.message || err}`;
+        statusText.textContent = "Unavailable";
         startOverlay.classList.remove("hidden");
-        syncButtons();
+        syncUI();
       }
     }
 
     startBtn.addEventListener("click", () => startCamera(cameraSelect.value || undefined));
-    cameraSelect.addEventListener("change", () => {
-      if (stream) startCamera(cameraSelect.value);
-    });
-    btnToggleCam.addEventListener("click", () => {
-      if (stream) stopCamera();
-      else startCamera(cameraSelect.value || undefined);
-    });
-    btnGaze.addEventListener("click", () => { state.showGaze = !state.showGaze; syncButtons(); });
-    btnStyle.addEventListener("click", () => {
-      const idx = (STYLES.indexOf(state.beamStyle) + 1) % STYLES.length;
-      state.beamStyle = STYLES[idx];
-      syncButtons();
-    });
-    btnXray.addEventListener("click", () => { state.showXray = !state.showXray; syncButtons(); });
-    btnObjects.addEventListener("click", () => { state.enableObjects = !state.enableObjects; syncButtons(); });
-    btnHeatmap.addEventListener("click", () => {
-      state.showHeatmap = !state.showHeatmap;
-      if (!state.showHeatmap && player) player.clearHeatmap();
-      syncButtons();
-    });
-    btnHud.addEventListener("click", () => {
-      state.showHud = !state.showHud;
-      state.showEyeInset = state.showHud;
-      syncButtons();
-    });
-    btnMirror.addEventListener("click", () => { state.mirror = !state.mirror; syncButtons(); });
+    cameraSelect.addEventListener("change", () => { if (stream) startCamera(cameraSelect.value); });
+    btnCam.addEventListener("click", () => { if (stream) stopCamera(); else startCamera(cameraSelect.value || undefined); });
+    btnXray.addEventListener("click", () => { state.xray = !state.xray; syncUI(); });
+    btnHud.addEventListener("click", () => { state.hud = !state.hud; syncUI(); });
+    btnGaze.addEventListener("click", () => { state.gaze = !state.gaze; syncUI(); });
+    btnMirror.addEventListener("click", () => { state.mirror = !state.mirror; syncUI(); });
+    intensityRange.addEventListener("input", () => { state.intensity = parseFloat(intensityRange.value) || 1.05; });
+
     btnSnap.addEventListener("click", () => {
       if (!stream || !camVideo.videoWidth) return;
       const out = document.createElement("canvas");
       out.width = camVideo.videoWidth;
       out.height = camVideo.videoHeight;
       const octx = out.getContext("2d");
+      octx.save();
       if (state.mirror) {
         octx.translate(out.width, 0);
         octx.scale(-1, 1);
       }
       octx.drawImage(camVideo, 0, 0, out.width, out.height);
-      octx.drawImage(camCanvas, 0, 0, out.width, out.height);
+      octx.restore();
+      if (state.xray) octx.drawImage(xrayCanvas, 0, 0, out.width, out.height);
+      octx.drawImage(hudCanvas, 0, 0, out.width, out.height);
       const a = document.createElement("a");
-      a.download = `gaze3d_live_${Date.now()}.png`;
+      a.download = `xray_live_${Date.now()}.png`;
       a.href = out.toDataURL("image/png");
       a.click();
     });
+
     btnFs.addEventListener("click", () => {
       if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
       else document.exitFullscreen?.().catch(() => {});
     });
 
-    syncButtons();
-    // Auto-start camera immediately on load
+    syncUI();
     startCamera();
   </script>
 </body>
