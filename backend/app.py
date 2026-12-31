@@ -18,9 +18,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .audio_engine import LocalAudioEngine
 from .conversation import analyze_conversation
 from .database import SessionStore
+from .event_bus import MultimodalEventBus, SpeakerPersonLinker
+from .facial_action_units import FacialActionUnitTracker, extract_action_units
 from .gaze_engine import GazeConfig, ensure_model
+from .temporal_perception import (
+    GazeDynamicsAnalyzer,
+    InteractionSequenceFuser,
+    PersistentPersonTracker,
+    TemporalSequenceDetector,
+)
 from .intelligence import compute_baseline_deviations
 from .object_detector import ensure_object_model
 from .video_processor import process_video
@@ -50,10 +59,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory job registry + SQLite session store
+# In-memory job registry + SQLite session store + multimodal event bus
 JOBS: Dict[str, Dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 SESSION_STORE = SessionStore()
+EVENT_BUS = MultimodalEventBus(max_events=5000)
+SPEAKER_LINKER = SpeakerPersonLinker()
+AUDIO_ENGINE = LocalAudioEngine(model_size="tiny", compute_type="int8")
+PERSON_TRACKER = PersistentPersonTracker(max_occlusion_sec=5.0)
+GAZE_DYNAMICS = GazeDynamicsAnalyzer()
+SEQUENCE_DETECTOR = TemporalSequenceDetector(window_sec=2.0)
+AU_TRACKER = FacialActionUnitTracker()
+EPISODE_FUSER = InteractionSequenceFuser(episode_gap_sec=4.0)
 
 
 @app.on_event("startup")
@@ -522,6 +539,210 @@ def delete_saved_session(session_id: str):
     if not deleted:
         raise HTTPException(status_code=404, detail="Session not found")
     return {"deleted": True, "session_id": session_id}
+
+
+@app.post("/api/au/extract")
+def extract_facial_aus(payload: Dict[str, Any] = Body(...)):
+    """Extract 16 measurable FACS Action Units (0-5 scale) from MediaPipe blendshapes."""
+    blends = payload.get("blendshapes") or {}
+    ts = float(payload.get("timestamp") or 0.0)
+    person_id = str(payload.get("person_id") or "person_01")
+    au_frame = extract_action_units(blends, timestamp=ts, person_id=person_id)
+    if au_frame.active_aus:
+        EVENT_BUS.publish(
+            module="facial_action_units",
+            event="au_active_snapshot",
+            person_id=person_id,
+            measurements={"active_aus": au_frame.active_aus, "speech_mouth_activity": au_frame.speech_mouth_activity},
+            confidence=0.88,
+            timestamp=ts if ts > 0 else None,
+        )
+    return au_frame.to_dict()
+
+
+@app.post("/api/events")
+def publish_multimodal_event(payload: Dict[str, Any] = Body(...)):
+    """Publish a structured canonical event to the shared multimodal EventBus."""
+    return EVENT_BUS.publish_raw(payload)
+
+
+@app.get("/api/events")
+def query_multimodal_events(
+    module: Optional[str] = Query(None),
+    person_id: Optional[str] = Query(None),
+    since_ts: Optional[float] = Query(None),
+    limit: int = Query(200),
+):
+    return {
+        "events": EVENT_BUS.query(module=module, person_id=person_id, since_ts=since_ts, limit=limit),
+        "stats": EVENT_BUS.stats(),
+    }
+
+
+@app.post("/api/multimodal/associate-speakers")
+def associate_speakers(payload: Dict[str, Any] = Body(...)):
+    """Explicitly correlate audio speaker IDs with visual person IDs via AU25/AU26 overlap."""
+    turns = payload.get("speech_turns") or []
+    samples = payload.get("visual_mouth_samples") or []
+    links = SPEAKER_LINKER.associate(turns, samples)
+    return {"associations": links, "overrides": SPEAKER_LINKER.get_overrides()}
+
+
+@app.post("/api/multimodal/speaker-override")
+def set_speaker_override(payload: Dict[str, Any] = Body(...)):
+    speaker_id = str(payload.get("speaker_id") or "").strip()
+    if not speaker_id:
+        raise HTTPException(status_code=400, detail="speaker_id is required")
+    person_id = payload.get("person_id")
+    overrides = SPEAKER_LINKER.set_manual_override(speaker_id, str(person_id) if person_id else None)
+    return {"overrides": overrides}
+
+
+@app.get("/api/audio/status")
+def audio_engine_status():
+    return AUDIO_ENGINE.status()
+
+
+@app.post("/api/audio/transcribe")
+async def transcribe_audio_file(
+    file: UploadFile = File(...),
+    language: Optional[str] = Form(None),
+):
+    st = AUDIO_ENGINE.status()
+    if not st["available"]:
+        raise HTTPException(
+            status_code=501,
+            detail=f"Offline Whisper engine not installed. Run: {st['install_hint']}",
+        )
+    ext = os.path.splitext(file.filename or "clip.wav")[1].lower() or ".wav"
+    tmp_path = os.path.join(UPLOAD_DIR, f"audio_{uuid.uuid4().hex[:10]}{ext}")
+    try:
+        with open(tmp_path, "wb") as dst:
+            shutil.copyfileobj(file.file, dst)
+        res = AUDIO_ENGINE.transcribe_file(tmp_path, language=language)
+        for t in res.get("turns", []):
+            EVENT_BUS.publish(
+                module="conversation",
+                event="speech_turn",
+                person_id=t.get("speaker", "Speaker A"),
+                measurements={"text": t["text"], "start_sec": t["start_sec"], "end_sec": t["end_sec"]},
+                confidence=0.85,
+            )
+        return res
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _process_rss_mb() -> float:
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = PROCESS_MEMORY_COUNTERS()
+            counters.cb = ctypes.sizeof(counters)
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                return round(counters.WorkingSetSize / (1024.0 * 1024.0), 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+@app.post("/api/perception/ingest")
+def ingest_continuous_perception(payload: Dict[str, Any] = Body(...)):
+    """
+    Continuous perception ingestion endpoint:
+    Updates Kalman persistent person IDs, I-VT saccade/fixation dynamics,
+    temporal head/posture sequences, and FACS AU onset/offset events.
+    """
+    ts = float(payload.get("timestamp") or 0.0)
+    detections = payload.get("detections") or []
+    tracked = PERSON_TRACKER.update(detections, timestamp=ts)
+    emitted: List[Dict[str, Any]] = []
+
+    for p in tracked:
+        pid = p["person_id"]
+        if p.get("recovered"):
+            emitted.append(
+                EVENT_BUS.publish(
+                    module="persistent_tracking",
+                    event="track_recovered_after_occlusion",
+                    person_id=pid,
+                    measurements={"cx": p["cx"], "cy": p["cy"]},
+                    confidence=0.9,
+                    timestamp=ts,
+                )
+            )
+        if "yaw_deg" in p and "pitch_deg" in p:
+            for ev in GAZE_DYNAMICS.update(
+                pid,
+                float(p["yaw_deg"]),
+                float(p["pitch_deg"]),
+                timestamp=ts,
+                target=p.get("target"),
+            ):
+                emitted.append(EVENT_BUS.publish_raw(ev))
+        if "head_yaw" in p or "head_pitch" in p or "head_roll" in p:
+            for ev in SEQUENCE_DETECTOR.update(
+                pid,
+                float(p.get("head_yaw", 0.0)),
+                float(p.get("head_pitch", 0.0)),
+                float(p.get("head_roll", 0.0)),
+                timestamp=ts,
+            ):
+                emitted.append(EVENT_BUS.publish_raw(ev))
+        if isinstance(p.get("blendshapes"), dict):
+            _au_frame, au_evs = AU_TRACKER.update(pid, p["blendshapes"], timestamp=ts)
+            for ev in au_evs:
+                emitted.append(EVENT_BUS.publish_raw(ev))
+
+    return {
+        "tracked": tracked,
+        "emitted_events": emitted,
+        "tracker_summary": PERSON_TRACKER.active_tracks_summary(),
+    }
+
+
+@app.get("/api/perception/timeline")
+def get_perception_timeline(limit: int = Query(300)):
+    """Return connected multimodal Interaction Episodes fused across time."""
+    events = EVENT_BUS.query(limit=limit)
+    episodes = EPISODE_FUSER.build_episodes(events)
+    return {
+        "episodes": episodes,
+        "tracker_summary": PERSON_TRACKER.active_tracks_summary(),
+        "event_stats": EVENT_BUS.stats(),
+    }
+
+
+@app.get("/api/system/metrics")
+def system_metrics():
+    return {
+        "cpu_cores": os.cpu_count() or 1,
+        "process_rss_mb": _process_rss_mb(),
+        "audio_engine": AUDIO_ENGINE.status(),
+        "event_bus": EVENT_BUS.stats(),
+        "active_jobs": len(JOBS),
+    }
 
 
 @app.get("/api/health")
