@@ -14,12 +14,9 @@ const DEFAULTS = {
   showHeatmap: false,
   showBodyLanguage: true,
   showGaze: true,
-  // v5 BodyParts3D anatomy settings
+  // Radiographic X-Ray Skull settings
   anatomy: false,
-  anatomyMode: "skeleton",
-  anatomyXray: false,
-  anatomyOpacity: 0.85,
-  anatomyReveal: 1,
+  anatomyOpacity: 1.05,
   // keep legacy overlay off so it doesn't double-render
   anatomyEnabled: false,
 };
@@ -33,27 +30,8 @@ document.getElementById("openLiveCamera").addEventListener("click", () => {
 document.getElementById("openStudio").addEventListener("click", () => {
   chrome.tabs.create({ url: chrome.runtime.getURL("studio.html") });
 });
-document.getElementById("openAnatomy").addEventListener("click", () => {
-  chrome.tabs.create({ url: chrome.runtime.getURL("anatomy.html") });
-});
-document.getElementById("anatomyPlay").addEventListener("click", () => {
-  fields.anatomy.checked = true;
-  chrome.storage.sync.set({
-    anatomy: true,
-    anatomyEnabled: false,
-    anatomyPlay: Date.now(),
-  });
-});
 document.getElementById("fullXrayBtn").addEventListener("click", () => {
-  const turningOn = !(fields.anatomy.checked && (fields.anatomyMode.value === "xray" || fields.anatomyXray.checked));
-  fields.anatomy.checked = turningOn;
-  if (turningOn) {
-    fields.anatomyMode.value = "xray";
-    fields.anatomyXray.checked = true;
-    fields.anatomyOpacity.value = "0.95";
-  } else {
-    fields.anatomyXray.checked = false;
-  }
+  fields.anatomy.checked = !fields.anatomy.checked;
   saveSettings();
 });
 
@@ -74,14 +52,10 @@ const fields = {
   showBodyLanguage: document.getElementById("showBodyLanguage"),
   showGaze: document.getElementById("showGaze"),
   anatomy: document.getElementById("anatomy"),
-  anatomyMode: document.getElementById("anatomyMode"),
-  anatomyXray: document.getElementById("anatomyXray"),
   anatomyOpacity: document.getElementById("anatomyOpacity"),
-  anatomyReveal: document.getElementById("anatomyReveal"),
 };
 
 function updateLabels() {
-  document.getElementById("valAnatomyReveal").textContent = Math.round(Number(fields.anatomyReveal.value) * 100) + "%";
   document.getElementById("valAnatomyOpacity").textContent = Math.round(Number(fields.anatomyOpacity.value) * 100) + "%";
   document.getElementById("valMaxFaces").textContent = fields.maxFaces.value;
   document.getElementById("valSmoothing").textContent = `${Math.round(parseFloat(fields.smoothing.value) * 100)}%`;
@@ -108,10 +82,7 @@ function saveSettings() {
     showBodyLanguage: fields.showBodyLanguage.checked,
     showGaze: fields.showGaze.checked,
     anatomy: fields.anatomy.checked,
-    anatomyMode: fields.anatomyMode.value,
-    anatomyXray: fields.anatomyXray.checked,
     anatomyOpacity: Number(fields.anatomyOpacity.value),
-    anatomyReveal: Number(fields.anatomyReveal.value),
     anatomyEnabled: false,
   });
 }
@@ -134,10 +105,7 @@ chrome.storage.sync.get(DEFAULTS, (stored) => {
   fields.showBodyLanguage.checked = cfg.showBodyLanguage;
   fields.showGaze.checked = cfg.showGaze;
   fields.anatomy.checked = cfg.anatomy;
-  fields.anatomyMode.value = cfg.anatomyMode;
-  fields.anatomyXray.checked = cfg.anatomyXray;
   fields.anatomyOpacity.value = cfg.anatomyOpacity;
-  fields.anatomyReveal.value = cfg.anatomyReveal;
   updateLabels();
 });
 

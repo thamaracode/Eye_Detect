@@ -237,7 +237,8 @@ let bgPort = null;
 function connectBg() {
   bgPort = chrome.runtime.connect({ name: "gaze3d-offscreen" });
   bgPort.onMessage.addListener((msg) => {
-    if (msg && msg.type === "pose") handlePoseV5(msg);
+    if (msg && msg.type === "xray_skull") handleXraySkull(msg);
+    else if (msg && msg.type === "pose") handlePoseV5(msg);
     else handleFrame(msg);
   });
   bgPort.onDisconnect.addListener(() => {
@@ -545,6 +546,64 @@ async function handleFrame(msg) {
         faces: [],
       });
     } catch {}
+  }
+}
+
+async function handleXraySkull(msg) {
+  const reply = { clientId: msg.clientId, gen: msg.gen, skulls: [] };
+  let bmp = null;
+  try {
+    const faceDet = await getLandmarker(4);
+    bmp = await createImageBitmap(await (await fetch(msg.dataUrl)).blob());
+    lastTs = Math.max(lastTs + 1, Math.round(performance.now()));
+    const fRes = faceDet.detectForVideo(bmp, lastTs);
+    const faces = fRes.faceLandmarks || [];
+    const mats = fRes.facialTransformationMatrixes || [];
+    const blends = fRes.faceBlendshapes || [];
+    for (let i = 0; i < faces.length; i++) {
+      const f = faces[i];
+      if (!f || f.length < 455) continue;
+      let yaw = 0, pitch = 0, roll = 0, jawOpen = 0;
+      const mat = mats[i]?.data;
+      if (mat && mat.length >= 11) {
+        const R = headRotation(mat);
+        yaw = Math.atan2(R[2], R[8]) * 180 / Math.PI;
+        pitch = Math.asin(Math.max(-1, Math.min(1, -R[5]))) * 180 / Math.PI;
+        roll = Math.atan2(R[3], R[4]) * 180 / Math.PI;
+      }
+      const cats = blends[i]?.categories || [];
+      const jc = cats.find((c) => c.categoryName === "jawOpen");
+      if (jc) jawOpen = jc.score;
+      const iod = Math.hypot((f[263].x - f[33].x) * bmp.width, (f[263].y - f[33].y) * bmp.height);
+      const rangeCm = iod > 2 ? Math.round((6.3 * 0.9 * Math.max(bmp.width, bmp.height)) / iod) : 0;
+      reply.skulls.push({
+        earL: [f[454].x, f[454].y, f[454].z],
+        earR: [f[234].x, f[234].y, f[234].z],
+        top: [f[10].x, f[10].y, f[10].z],
+        chin: [f[152].x, f[152].y, f[152].z],
+        jawOpen: Number(jawOpen.toFixed(3)),
+        yaw: Number(yaw.toFixed(1)),
+        pitch: Number(pitch.toFixed(1)),
+        roll: Number(roll.toFixed(1)),
+        rangeCm,
+        pts: {
+          forehead: [f[10].x, f[10].y],
+          chin: [f[152].x, f[152].y],
+          nose: [f[1].x, f[1].y],
+          leftEye: [f[263].x, f[263].y],
+          rightEye: [f[33].x, f[33].y],
+          mouthL: [f[291].x, f[291].y],
+          mouthR: [f[61].x, f[61].y],
+          cheekL: [f[454].x, f[454].y],
+          cheekR: [f[234].x, f[234].y],
+        },
+      });
+    }
+    bgPort.postMessage({ ...reply, ok: true });
+  } catch (e) {
+    bgPort.postMessage({ ...reply, ok: false, error: String(e), skulls: [] });
+  } finally {
+    if (bmp) { try { bmp.close(); } catch {} }
   }
 }
 

@@ -365,7 +365,7 @@
 
   function syncLiveBarState() {
     if (!liveBar) return;
-    const isXray = Boolean(settings.anatomy && (settings.anatomyMode === "xray" || settings.anatomyXray));
+    const isXray = Boolean(settings.anatomy);
     const setBtn = (btn, active, accent) => {
       if (!btn) return;
       btn.style.background = active ? accent : "rgba(255,255,255,0.08)";
@@ -436,11 +436,9 @@
         chrome.storage.sync.set({ showGaze: next });
         syncLiveBarState();
       });
-      mkBtn("xray", "X-RAY", "Toggle Full Radiographic X-Ray View", () => {
-        const turningOn = !(settings.anatomy && (settings.anatomyMode === "xray" || settings.anatomyXray));
-        const patch = turningOn
-          ? { anatomy: true, anatomyMode: "xray", anatomyXray: true, anatomyOpacity: 0.95, anatomyEnabled: false }
-          : { anatomy: false, anatomyXray: false, anatomyEnabled: false };
+      mkBtn("xray", "X-RAY", "Toggle Radiographic X-Ray Skull", () => {
+        const next = !settings.anatomy;
+        const patch = { anatomy: next, anatomyEnabled: false };
         Object.assign(settings, patch);
         chrome.storage.sync.set(patch);
         syncLiveBarState();
