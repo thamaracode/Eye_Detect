@@ -29,6 +29,9 @@
     showMovementChart: true,
     showHeatmap: false,
     showBodyLanguage: true,
+    anatomy: false,
+    anatomyMode: "skeleton",
+    anatomyXray: false,
     anatomyEnabled: false,
     anatomyLayer: "reveal",
     anatomyOpacity: 0.95,
@@ -118,6 +121,11 @@
   let blockedRetryAt = 0;
   let activeSourceRect = [0, 0, 1, 1];
   let sourceKey = "";
+  let preferredVideo = null;
+  let preferredAt = 0;
+  let liveBar = null;
+  let liveBarButtons = {};
+  let liveBarStatus = null;
   const anatomyTracks = new AnatomyTracks();
   let anatomyRenderer = null;
   let anatomyDrawAt = 0, anatomyError = "", anatomyPoseError = "", anatomyAnimStart = null;
@@ -317,6 +325,154 @@
       overlayCanvas.style.display = "none";
       if (overlayCtx) overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
     }
+    if (liveBar) liveBar.style.display = "none";
+  }
+
+  function collectAllVideos(root, out = [], depth = 0) {
+    if (!root || depth > 4) return out;
+    try {
+      const vids = root.querySelectorAll ? root.querySelectorAll("video") : [];
+      for (const v of vids) out.push(v);
+      if (root.querySelectorAll) {
+        const all = root.querySelectorAll("*");
+        for (let i = 0; i < all.length; i++) {
+          const sr = all[i]?.shadowRoot;
+          if (sr) collectAllVideos(sr, out, depth + 1);
+        }
+      }
+    } catch {}
+    return out;
+  }
+
+  function noteVideoInteraction(ev) {
+    const path = typeof ev?.composedPath === "function" ? ev.composedPath() : [ev?.target];
+    for (const node of path) {
+      if (node && node.tagName === "VIDEO") {
+        preferredVideo = node;
+        preferredAt = performance.now();
+        lastScanAt = -Infinity;
+        try { window.__GAZE3D_PREFERRED_VIDEO__ = node; } catch {}
+        break;
+      }
+    }
+  }
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("play", noteVideoInteraction, true);
+    document.addEventListener("playing", noteVideoInteraction, true);
+    document.addEventListener("pointerdown", noteVideoInteraction, true);
+  }
+
+  function syncLiveBarState() {
+    if (!liveBar) return;
+    const isXray = Boolean(settings.anatomy && (settings.anatomyMode === "xray" || settings.anatomyXray));
+    const setBtn = (btn, active, accent) => {
+      if (!btn) return;
+      btn.style.background = active ? accent : "rgba(255,255,255,0.08)";
+      btn.style.color = active ? "#080b12" : "#e5edf8";
+      btn.style.borderColor = active ? accent : "rgba(255,255,255,0.18)";
+    };
+    setBtn(liveBarButtons.gaze, Boolean(settings.showGaze), "#46cdf5");
+    setBtn(liveBarButtons.xray, isXray, "#c4b5fd");
+    setBtn(liveBarButtons.cues, Boolean(settings.showBodyLanguage), "#f8b946");
+    setBtn(liveBarButtons.heat, Boolean(settings.showHeatmap), "#fb7185");
+    if (liveBarStatus) {
+      const n = tracks.size;
+      liveBarStatus.textContent = corsBlocked
+        ? "CORS"
+        : isXray
+          ? "X-RAY"
+          : n > 0
+            ? `${n}P`
+            : "LIVE";
+    }
+  }
+
+  function ensureLiveBar(vRect) {
+    if (isStudio || typeof document === "undefined" || !document.body || typeof chrome?.storage?.sync?.set !== "function") {
+      return;
+    }
+    if (!liveBar) {
+      liveBar = document.createElement("div");
+      liveBar.id = "gaze3d-live-bar";
+      liveBar.style.cssText =
+        "position:fixed;z-index:2147483647;display:flex;align-items:center;gap:4px;padding:4px 6px;" +
+        "border-radius:999px;background:rgba(10,14,24,0.78);backdrop-filter:blur(8px);" +
+        "border:1px solid rgba(255,255,255,0.16);box-shadow:0 4px 16px rgba(0,0,0,0.45);" +
+        "font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:#e5edf8;" +
+        "opacity:0.42;transition:opacity 160ms ease;user-select:none;pointer-events:auto;";
+      liveBar.addEventListener("mouseenter", () => { liveBar.style.opacity = "1"; });
+      liveBar.addEventListener("mouseleave", () => { liveBar.style.opacity = "0.42"; });
+
+      const dot = document.createElement("span");
+      dot.style.cssText = "width:6px;height:6px;border-radius:50%;background:#34d399;display:inline-block;margin-left:2px;";
+      liveBarStatus = document.createElement("span");
+      liveBarStatus.style.cssText = "color:#d6eaff;margin-right:3px;letter-spacing:0.04em;";
+      liveBarStatus.textContent = "LIVE";
+      liveBar.appendChild(dot);
+      liveBar.appendChild(liveBarStatus);
+
+      const mkBtn = (key, label, title, onClick) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.title = title;
+        b.style.cssText =
+          "cursor:pointer;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:3px 7px;" +
+          "font:700 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;background:rgba(255,255,255,0.08);" +
+          "color:#e5edf8;transition:all 120ms ease;";
+        b.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          onClick();
+        });
+        liveBarButtons[key] = b;
+        liveBar.appendChild(b);
+      };
+
+      mkBtn("gaze", "GAZE", "Toggle 3D Eye Gaze Lines", () => {
+        const next = !settings.showGaze;
+        settings.showGaze = next;
+        chrome.storage.sync.set({ showGaze: next });
+        syncLiveBarState();
+      });
+      mkBtn("xray", "X-RAY", "Toggle Full Radiographic X-Ray View", () => {
+        const turningOn = !(settings.anatomy && (settings.anatomyMode === "xray" || settings.anatomyXray));
+        const patch = turningOn
+          ? { anatomy: true, anatomyMode: "xray", anatomyXray: true, anatomyOpacity: 0.95, anatomyEnabled: false }
+          : { anatomy: false, anatomyXray: false, anatomyEnabled: false };
+        Object.assign(settings, patch);
+        chrome.storage.sync.set(patch);
+        syncLiveBarState();
+      });
+      mkBtn("cues", "CUES", "Toggle Body Language & Behavioral Cues HUD", () => {
+        const next = !settings.showBodyLanguage;
+        settings.showBodyLanguage = next;
+        chrome.storage.sync.set({ showBodyLanguage: next });
+        syncLiveBarState();
+      });
+      mkBtn("heat", "HEAT", "Toggle Gaze Heatmap", () => {
+        const next = !settings.showHeatmap;
+        settings.showHeatmap = next;
+        chrome.storage.sync.set({ showHeatmap: next });
+        syncLiveBarState();
+      });
+      mkBtn("off", "✕", "Turn Off GAZE 3D Overlay", () => {
+        settings.enabled = false;
+        chrome.storage.sync.set({ enabled: false, anatomy: false });
+        hideOverlay();
+      });
+    }
+
+    const targetParent = document.fullscreenElement || document.documentElement;
+    if (liveBar.parentNode !== targetParent) targetParent.appendChild(liveBar);
+    liveBar.style.display = "flex";
+    const right = Math.max(8, Math.round(window.innerWidth - (vRect.left + vRect.width) + 10));
+    const top = Math.max(8, Math.round(vRect.top + 10));
+    liveBar.style.right = `${right}px`;
+    liveBar.style.top = `${top}px`;
+    liveBar.style.left = "auto";
+    syncLiveBarState();
   }
 
   function getRenderedVideoRect(video) {
@@ -357,11 +513,12 @@
   }
 
   function findBestVideo() {
-    const videos = Array.from(document.querySelectorAll("video"));
+    const videos = collectAllVideos(document);
     let best = null;
     let bestScore = -1;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
+    const now = performance.now();
 
     for (const v of videos) {
       if (v.readyState < 2 || v.videoWidth < 100 || v.videoHeight < 80) continue;
@@ -372,13 +529,16 @@
       const area = visW * visH;
       if (area < 10000) continue;
 
-      const playingBonus = !v.paused && !v.ended ? 1_000_000 : 0;
-      const score = playingBonus + area;
+      const isPlaying = (!v.paused && !v.ended) || Boolean(v.srcObject);
+      const playingBonus = isPlaying ? 1_000_000 : 0;
+      const userBonus = v === preferredVideo && (isPlaying || now - preferredAt < 8000) ? 2_000_000 : 0;
+      const score = userBonus + playingBonus + area;
       if (score > bestScore) {
         bestScore = score;
         best = v;
       }
     }
+    try { window.__GAZE3D_ACTIVE_VIDEO__ = best; } catch {}
     return best;
   }
 
@@ -1078,7 +1238,8 @@
     if (now < blockedRetryAt) return;
     // Target ~20 Hz detection (60 FPS smooth interpolation fills every frame between!)
     if (now - lastDetectAt < 48) return;
-    if (video.currentTime === lastVideoTime) return;
+    const isLiveStream = Boolean(video.srcObject);
+    if (!isLiveStream && video.currentTime === lastVideoTime) return;
 
     const p = ensurePort();
     if (!p) return;
@@ -1202,6 +1363,7 @@
     overlayCanvas.style.top = `${Math.round(vRect.top)}px`;
     overlayCanvas.style.width = `${w}px`;
     overlayCanvas.style.height = `${h}px`;
+    ensureLiveBar(vRect);
 
     requestDetection(activeVideo);
     const faces = stepInterpolatedFaces(w, h, dtSec);

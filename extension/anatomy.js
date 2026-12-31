@@ -260,13 +260,64 @@
     }
   }
 
+  function collectAllVideos(root, out = [], depth = 0) {
+    if (!root || depth > 4) return out;
+    try {
+      const vids = root.querySelectorAll ? root.querySelectorAll("video") : [];
+      for (const v of vids) out.push(v);
+      if (root.querySelectorAll) {
+        const all = root.querySelectorAll("*");
+        for (let i = 0; i < all.length; i++) {
+          const sr = all[i]?.shadowRoot;
+          if (sr) collectAllVideos(sr, out, depth + 1);
+        }
+      }
+    } catch {}
+    return out;
+  }
+
+  function findBestVideo() {
+    const active = window.__GAZE3D_ACTIVE_VIDEO__;
+    if (active && active.isConnected && active.readyState >= 2 && active.clientWidth > 120) {
+      return active;
+    }
+    const vids = collectAllVideos(document).filter((v) => v.readyState >= 2 && v.clientWidth > 120 && v.videoWidth > 0);
+    const pref = window.__GAZE3D_PREFERRED_VIDEO__;
+    return vids.sort((a, b) => {
+      const sa = (a === pref ? 2_000_000 : 0) + ((!a.paused && !a.ended) || a.srcObject ? 1_000_000 : 0) + a.clientWidth * a.clientHeight;
+      const sb = (b === pref ? 2_000_000 : 0) + ((!b.paused && !b.ended) || b.srcObject ? 1_000_000 : 0) + b.clientWidth * b.clientHeight;
+      return sb - sa;
+    })[0] || null;
+  }
+
+  function getVideoRect(v) {
+    const r = v.getBoundingClientRect();
+    const style = window.getComputedStyle(v);
+    const fit = style.objectFit || "contain";
+    let left = r.left, top = r.top, w = r.width, h = r.height;
+    let sx = 0, sy = 0, sw = 1, sh = 1;
+    if (fit === "contain" || fit === "scale-down") {
+      const k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight, fit === "scale-down" ? 1 : Infinity);
+      w = v.videoWidth * k;
+      h = v.videoHeight * k;
+      left += (r.width - w) / 2;
+      top += (r.height - h) / 2;
+    } else if (fit === "cover") {
+      const k = Math.max(r.width / v.videoWidth, r.height / v.videoHeight);
+      sw = r.width / (v.videoWidth * k);
+      sh = r.height / (v.videoHeight * k);
+      sx = (1 - sw) / 2;
+      sy = (1 - sh) / 2;
+    }
+    return { left, top, w, h, sx, sy, sw, sh };
+  }
+
   function draw() {
-    const r = video.getBoundingClientRect();
-    const k = Math.min(r.width / video.videoWidth, r.height / video.videoHeight);
-    const w = video.videoWidth * k, h = video.videoHeight * k;
+    const vr = getVideoRect(video);
+    const w = vr.w, h = vr.h;
     const parent = document.fullscreenElement || document.documentElement;
     if (canvas.parentNode !== parent) parent.appendChild(canvas);
-    Object.assign(canvas.style, { display: "", left: `${r.left + (r.width - w) / 2}px`, top: `${r.top + (r.height - h) / 2}px`, width: `${w}px`, height: `${h}px` });
+    Object.assign(canvas.style, { display: "", left: `${vr.left}px`, top: `${vr.top}px`, width: `${w}px`, height: `${h}px` });
     const W = Math.round(w * devicePixelRatio), H = Math.round(h * devicePixelRatio);
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
     gl.viewport(0, 0, W, H); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -301,15 +352,16 @@
     drawXrayHud(W, H, isXray);
     // required label, drawn as a DOM tooltip-free badge
     badge.textContent = isXray ? "FULL X-RAY VIEW · Radiographic Skeleton" : "Estimated anatomical overlay";
-    badge.style.cssText = `position:fixed;left:${r.left + 8}px;top:${r.top + 8}px;z-index:2147483646;pointer-events:none;background:#0a0814aa;color:#ebe6ff;font:600 11px ui-monospace,monospace;padding:3px 8px;border:1px solid #a78bfa55;border-radius:4px`;
+    badge.style.cssText = `position:fixed;left:${vr.left + 8}px;top:${vr.top + 8}px;z-index:2147483646;pointer-events:none;background:#0a0814aa;color:#ebe6ff;font:600 11px ui-monospace,monospace;padding:3px 8px;border:1px solid #a78bfa55;border-radius:4px`;
     if (badge.parentNode !== parent) parent.appendChild(badge);
   }
   const badge = Object.assign(document.createElement("div"), { textContent: "Estimated anatomical overlay" });
   function tick(now) {
     requestAnimationFrame(tick);
     if (!ready) return;
-    const vids = [...document.querySelectorAll("video")].filter((v) => v.readyState >= 2 && v.clientWidth > 120);
-    video = vids.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+    const nextVideo = findBestVideo();
+    if (nextVideo !== video) { gen++; people = []; }
+    video = nextVideo;
     if (!cfg.anatomy || !video) {
       canvas.style.display = "none";
       if (hudCanvas) hudCanvas.style.display = "none";
@@ -318,12 +370,14 @@
       status = cfg.anatomy ? "No video" : "off";
       return;
     }
-    if (video.seeking || Math.abs(video.currentTime - lastT) > 1) { gen++; people = []; }
+    if (!video.srcObject && (video.seeking || Math.abs(video.currentTime - lastT) > 1)) { gen++; people = []; }
     lastT = video.currentTime;
     if ((!busy || now - sent > 3000) && now - sent > 33 && !video.seeking) {
-      grab.width = 384; grab.height = Math.round(384 * video.videoHeight / video.videoWidth);
+      const vr = getVideoRect(video);
+      const srcW = video.videoWidth * vr.sw, srcH = video.videoHeight * vr.sh;
+      grab.width = 384; grab.height = Math.max(64, Math.round(384 * srcH / Math.max(1, srcW)));
       try {
-        grab.getContext("2d").drawImage(video, 0, 0, grab.width, grab.height);
+        grab.getContext("2d").drawImage(video, vr.sx * video.videoWidth, vr.sy * video.videoHeight, srcW, srcH, 0, 0, grab.width, grab.height);
         if (!port) connect();
         port.postMessage({ type: "pose", gen, dataUrl: grab.toDataURL("image/jpeg", 0.7) });
         busy = true; sent = now;
