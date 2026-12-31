@@ -668,7 +668,13 @@
     const scale = Math.max(0.55, Math.min(1.5, Math.min(w, h) / 720));
     ctx.clearRect(0, 0, w, h);
     drawAnatomy(ctx, w, h);
-    if (!settings.showGaze) return;
+    const active = settings.showAllFaces ? faces : faces.length
+      ? [faces.find((f) => f.id === history.primaryId) || faces[0]] : [];
+
+    if (!settings.showGaze) {
+      drawBodyLanguageCard(ctx, faces, active, w, h, scale);
+      return;
+    }
     if (settings.showHeatmap && heatReady && heatCanvas) {
       ctx.save();
       ctx.imageSmoothingEnabled = true;
@@ -693,9 +699,6 @@
       }
       return;
     }
-
-    const active = settings.showAllFaces ? faces : faces.length
-      ? [faces.find((f) => f.id === history.primaryId) || faces[0]] : [];
 
     for (const f of active) {
       if (!f.target || !f.gazeValid) continue;
@@ -883,36 +886,47 @@
       ctx.restore();
     }
 
-    // Live Multi-Modal Body Language & Behavioral Cue Card
-    if (settings.showBodyLanguage && typeof window !== "undefined" && window.GazeBodyLanguage && active.length) {
-      const nowSec = performance.now() / 1000;
-      const primary = active.find((f) => f.target?.isPerson) || active[0];
-      if (primary && primary.expr) {
-        const read = window.GazeBodyLanguage.analyze(primary, nowSec);
-        window.GazeBodyLanguage.prune(new Set(faces.map((f) => f.id)));
-        const m = Math.max(10, 12 * scale);
-        const cardW = Math.max(210, Math.min(w * 0.44, 295 * scale));
-        const cardH = Math.max(44, 50 * scale);
-        const x1 = m;
-        const y1 = Math.max(m, h - cardH - 42);
-        ctx.save();
-        ctx.fillStyle = "rgba(10, 14, 22, 0.80)";
-        ctx.strokeStyle = "rgba(248, 185, 70, 0.55)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.roundRect(x1, y1, cardW, cardH, 7);
-        ctx.fill();
-        ctx.stroke();
-        ctx.font = `600 ${Math.round(11 * scale)}px monospace`;
-        ctx.fillStyle = "#f8b946";
-        ctx.fillText(`P${primary.id} · ${read.state} (${read.confidence}%)`, x1 + 9, y1 + 18 * scale);
-        ctx.font = `${Math.round(9.5 * scale)}px monospace`;
-        ctx.fillStyle = "#cfe0f5";
-        const cueLine = `${read.cues.join(" · ")} · ${read.blinkBpm} bpm`;
-        ctx.fillText(cueLine.slice(0, 44), x1 + 9, y1 + 36 * scale);
-        ctx.restore();
-      }
+    drawBodyLanguageCard(ctx, faces, active, w, h, scale);
+  }
+
+  let latestBodyLanguage = null;
+
+  function drawBodyLanguageCard(ctx, faces, active, w, h, scale) {
+    if (!settings.showBodyLanguage || typeof window === "undefined" || !window.GazeBodyLanguage || !active.length) {
+      latestBodyLanguage = null;
+      return;
     }
+    const nowSec = performance.now() / 1000;
+    const primary = active.find((f) => f.target?.isPerson) || active[0];
+    if (!primary) return;
+
+    const read = window.GazeBodyLanguage.analyze(primary, nowSec);
+    window.GazeBodyLanguage.prune(new Set(faces.map((f) => f.id)));
+    latestBodyLanguage = { subject: `P${primary.id}`, ...read };
+
+    const m = Math.max(10, 12 * scale);
+    const cardW = Math.max(220, Math.min(w * 0.46, 305 * scale));
+    const cardH = Math.max(44, 50 * scale);
+    // Avoid overlapping Eye Inset in 3D beam mode by placing at top-center; bottom-left in astra mode
+    const x1 = settings.beamStyle === "astra" ? m : Math.max(m, (w - cardW) * 0.5);
+    const y1 = settings.beamStyle === "astra" ? Math.max(m, h - cardH - 42) : m;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 14, 22, 0.82)";
+    ctx.strokeStyle = "rgba(248, 185, 70, 0.65)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x1, y1, cardW, cardH, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = `600 ${Math.round(11 * scale)}px monospace`;
+    ctx.fillStyle = "#f8b946";
+    ctx.fillText(`P${primary.id} · ${read.state} (${read.confidence}%)`, x1 + 9, y1 + 18 * scale);
+    ctx.font = `${Math.round(9.5 * scale)}px monospace`;
+    ctx.fillStyle = "#cfe0f5";
+    const cueLine = `${read.cues.join(" · ")} · ${read.blinkBpm} bpm`;
+    ctx.fillText(cueLine.slice(0, 46), x1 + 9, y1 + 36 * scale);
+    ctx.restore();
   }
 
   function eyeAnchor(face, tx, ty) {
@@ -1110,7 +1124,7 @@
         maxFaces: settings.maxFaces,
         eyeSensitivity: settings.eyeSensitivity,
         anatomy: settings.anatomyEnabled,
-        gaze: settings.showGaze,
+        gaze: settings.showGaze || settings.showBodyLanguage,
       });
     } catch {
       detectInFlight = false;
