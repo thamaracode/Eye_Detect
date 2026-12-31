@@ -21,6 +21,7 @@ import cv2
 import imageio_ffmpeg
 
 from .analytics import SessionAnalytics
+from .body_language import BodyLanguageEngine
 from .gaze_engine import GazeConfig, GazeEngine
 from .hud_renderer import render_gaze_overlay
 from .object_detector import SceneObjectDetector, associate_gaze_with_objects
@@ -104,9 +105,11 @@ def process_video(
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     engine = None
     obj_detector = None
+    body_lang = None
     try:
         engine = GazeEngine(config=cfg)
         obj_detector = SceneObjectDetector() if cfg.enable_objects else None
+        body_lang = BodyLanguageEngine(pose_stride=3, max_poses=min(4, cfg.max_faces))
         writer = _VideoEncoder(output_path, input_path, out_w, out_h, fps)
     except Exception:
         cap.release()
@@ -114,6 +117,8 @@ def process_video(
             engine.close()
         if obj_detector is not None:
             obj_detector.close()
+        if body_lang is not None:
+            body_lang.close()
         raise
     analytics = SessionAnalytics(width=out_w, height=out_h, min_fixation_ms=250)
     t_start = time.time()
@@ -157,6 +162,8 @@ def process_video(
             if objects and faces:
                 associate_gaze_with_objects(faces, objects, out_w, out_h)
 
+            bl_readings = body_lang.analyze_frame(frame, t_sec, faces) if body_lang and faces else {}
+
             analytics.record_frame(frame_idx, t_sec, faces, record_event=True)
 
             if faces:
@@ -194,6 +201,7 @@ def process_video(
                                     round(f.eye_crop_box[2] / out_w, 4),
                                     round(f.eye_crop_box[3] / out_h, 4),
                                 ],
+                                "behavior": bl_readings.get(f.track_id),
                             }
                             for f in faces
                         ],
@@ -209,6 +217,8 @@ def process_video(
         engine.close()
         if obj_detector is not None:
             obj_detector.close()
+        if body_lang is not None:
+            body_lang.close()
         if completed and progress_cb:
             progress_cb(frame_idx, max(total_frames, frame_idx), "encoding")
         writer.finish(completed)
@@ -223,6 +233,7 @@ def process_video(
         for z, cnt in zone_counts.most_common(6)
     ]
 
+    bl_summary = body_lang.summarize() if body_lang else {"disclaimer": "", "subjects": []}
     analytics.finalize()
     session_json = analytics.export_json(
         meta={
@@ -233,6 +244,7 @@ def process_video(
             "duration_sec": duration_sec,
         }
     )
+    session_json["body_language"] = bl_summary
     session_csv = analytics.export_csv()
 
     # Save JSON and CSV sidecar files next to output_path for instant export
@@ -260,6 +272,7 @@ def process_video(
         "confirmed_fixations": len(analytics.fixations),
         "fixations": analytics.fixations[:30],
         "zone_breakdown": zone_breakdown,
+        "body_language": bl_summary,
         "timeline": timeline,
         "filmstrip": filmstrip,
         "json_path": json_path,

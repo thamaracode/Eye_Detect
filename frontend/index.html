@@ -327,6 +327,26 @@
             <h3>Gaze Target Distribution</h3>
             <div id="zoneBreakdown" class="zone-list"></div>
           </div>
+
+          <!-- Multi-Modal Body Language & Behavioral Cue Insights -->
+          <div id="bodyLangSection" class="body-lang-section hidden">
+            <div class="section-row">
+              <h3>Body Language &amp; Behavioral Cue Analysis</h3>
+              <span class="hint mono">Eyes · 52 Face Blendshapes · Head Kinematics · Upper-Body &amp; Hands</span>
+            </div>
+
+            <div id="liveBehaviorCard" class="live-behavior-card">
+              <div class="live-behavior-head">
+                <span id="liveBehaviorState" class="behavior-state-pill">Analyzing…</span>
+                <span id="liveBehaviorConf" class="mono behavior-conf">—</span>
+              </div>
+              <p id="liveBehaviorText" class="behavior-interp">Play or scrub the video to inspect moment-by-moment eye, face, and body language cues.</p>
+              <div id="liveBehaviorCues" class="cue-chips"></div>
+            </div>
+
+            <div id="bodyLangSubjects" class="subject-cards-grid"></div>
+            <p id="bodyLangDisclaimer" class="live-note"></p>
+          </div>
         </div>
 
         <!-- Error Banner -->

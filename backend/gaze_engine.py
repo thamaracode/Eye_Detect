@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import os
 import urllib.request
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -157,6 +157,8 @@ class TrackedFaceGaze:
     pitch_deg: float
     blink_score: float
     eye_crop_box: Tuple[int, int, int, int]
+    head_roll_deg: float = 0.0
+    blendshapes: Dict[str, float] = field(default_factory=dict)
     target: Optional[TargetHit] = None
 
 
@@ -820,6 +822,12 @@ class GazeEngine:
 
             yaw_deg = math.degrees(math.atan2(sg[0], max(abs(sg[2]), 1e-4)))
             pitch_deg = math.degrees(math.asin(float(np.clip(sg[1], -1.0, 1.0))))
+            # Compute head roll from left vs right eye vector (image-right minus image-left)
+            if s_left[0] >= s_right[0]:
+                roll_deg = math.degrees(math.atan2(s_left[1] - s_right[1], max(1.0, s_left[0] - s_right[0])))
+            else:
+                roll_deg = math.degrees(math.atan2(s_right[1] - s_left[1], max(1.0, s_right[0] - s_left[0])))
+            bmap = {b.category_name: round(float(b.score), 3) for b in bs} if bs else {}
             eye_mid = 0.5 * (s_left + s_right)
             cm_per_px = AVG_IOD_CM / iod
 
@@ -838,6 +846,8 @@ class GazeEngine:
                     pitch_deg=round(pitch_deg, 1),
                     blink_score=round(blink, 2),
                     eye_crop_box=(int(s_crop[0]), int(s_crop[1]), int(s_crop[2]), int(s_crop[3])),
+                    head_roll_deg=round(roll_deg, 1),
+                    blendshapes=bmap,
                 )
             )
 

@@ -77,6 +77,13 @@ const downloadCsvBtn = document.getElementById("downloadCsvBtn");
 const newVideoBtn = document.getElementById("newVideoBtn");
 const timelineBar = document.getElementById("timelineBar");
 const zoneBreakdown = document.getElementById("zoneBreakdown");
+const bodyLangSection = document.getElementById("bodyLangSection");
+const liveBehaviorState = document.getElementById("liveBehaviorState");
+const liveBehaviorConf = document.getElementById("liveBehaviorConf");
+const liveBehaviorText = document.getElementById("liveBehaviorText");
+const liveBehaviorCues = document.getElementById("liveBehaviorCues");
+const bodyLangSubjects = document.getElementById("bodyLangSubjects");
+const bodyLangDisclaimer = document.getElementById("bodyLangDisclaimer");
 
 const statPeople = document.getElementById("statPeople");
 const statDetect = document.getElementById("statDetect");
@@ -908,6 +915,70 @@ function updateAstraInspectorFrame() {
   const sample = getTimelineSampleAt(cur);
   drawAstraEyeDetail(sample);
   drawAstraMovementChart(cur);
+  updateLiveBehaviorCard(sample);
+}
+
+function updateLiveBehaviorCard(sample) {
+  if (!liveBehaviorState || !sample) return;
+  const faces = sample.faces || [];
+  const primary = faces.find((f) => f.hit && f.behavior) || faces.find((f) => f.behavior);
+  if (!primary || !primary.behavior) return;
+  const b = primary.behavior;
+  liveBehaviorState.textContent = `P${primary.id} · ${b.state}`;
+  liveBehaviorConf.textContent = `${b.confidence}% confidence · ${b.blink_bpm} blinks/min`;
+  liveBehaviorText.textContent = b.interpretation || "";
+  liveBehaviorCues.innerHTML = "";
+  (b.cues || []).forEach((c) => {
+    const chip = document.createElement("span");
+    chip.className = "cue-chip";
+    chip.textContent = c;
+    liveBehaviorCues.appendChild(chip);
+  });
+}
+
+function renderBodyLanguageSummary(bl) {
+  if (!bodyLangSection) return;
+  if (!bl || !bl.subjects || !bl.subjects.length) {
+    bodyLangSection.classList.add("hidden");
+    return;
+  }
+  bodyLangSection.classList.remove("hidden");
+  bodyLangDisclaimer.textContent = bl.disclaimer || "";
+  bodyLangSubjects.innerHTML = "";
+
+  bl.subjects.forEach((subj) => {
+    const card = document.createElement("div");
+    card.className = "subject-card";
+
+    const ch = subj.channels || {};
+    const momentsHtml = (subj.key_moments || [])
+      .slice(0, 6)
+      .map((m) => `<button type="button" class="moment-btn" data-t="${m.t}">${m.t}s · ${m.state.split(" ")[0]}</button>`)
+      .join("");
+
+    card.innerHTML = `
+      <div class="subject-card-head">
+        <span class="badge-mono badge-gold">${subj.subject_id}</span>
+        <span class="mono" style="font-size:0.78rem;color:var(--gold)">${subj.dominant_state} (${subj.dominant_percent}%)</span>
+      </div>
+      <p style="font-size:0.8rem;color:var(--muted);line-height:1.4">${subj.interpretation || ""}</p>
+      <div class="zone-list" style="margin-top:4px;gap:5px">
+        <div class="zone-row" style="grid-template-columns:86px 1fr 38px"><span>Eyes</span><div class="zone-bar-bg"><div class="zone-bar-fill" style="width:${ch.eyes || 0}%"></div></div><span class="mono">${Math.round(ch.eyes || 0)}%</span></div>
+        <div class="zone-row" style="grid-template-columns:86px 1fr 38px"><span>Face</span><div class="zone-bar-bg"><div class="zone-bar-fill" style="width:${ch.face || 0}%"></div></div><span class="mono">${Math.round(ch.face || 0)}%</span></div>
+        <div class="zone-row" style="grid-template-columns:86px 1fr 38px"><span>Head</span><div class="zone-bar-bg"><div class="zone-bar-fill" style="width:${ch.head || 0}%"></div></div><span class="mono">${Math.round(ch.head || 0)}%</span></div>
+        <div class="zone-row" style="grid-template-columns:86px 1fr 38px"><span>Body/Hands</span><div class="zone-bar-bg"><div class="zone-bar-fill" style="width:${ch.posture || 0}%"></div></div><span class="mono">${Math.round(ch.posture || 0)}%</span></div>
+      </div>
+      <div class="cue-chips">${(subj.top_cues || []).slice(0, 4).map((c) => `<span class="cue-chip">${c}</span>`).join("")}</div>
+      ${momentsHtml ? `<div class="subject-moments">${momentsHtml}</div>` : ""}
+    `;
+    card.querySelectorAll(".moment-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        outputVideo.currentTime = parseFloat(btn.dataset.t || "0");
+        outputVideo.play().catch(() => {});
+      });
+    });
+    bodyLangSubjects.appendChild(card);
+  });
 }
 
 function startAstraInspectorLoop() {
@@ -1038,6 +1109,7 @@ function renderResults(data) {
     zoneBreakdown.appendChild(row);
   });
 
+  renderBodyLanguageSummary(stats.body_language);
   showView("result");
   startAstraInspectorLoop();
 }
