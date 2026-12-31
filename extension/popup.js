@@ -12,6 +12,7 @@ const DEFAULTS = {
   showEyeInset: true,
   showMovementChart: true,
   showHeatmap: false,
+  showBodyLanguage: true,
   showGaze: true,
   // v5 BodyParts3D anatomy settings
   anatomy: false,
@@ -55,6 +56,7 @@ const fields = {
   showEyeInset: document.getElementById("showEyeInset"),
   showMovementChart: document.getElementById("showMovementChart"),
   showHeatmap: document.getElementById("showHeatmap"),
+  showBodyLanguage: document.getElementById("showBodyLanguage"),
   showGaze: document.getElementById("showGaze"),
   anatomy: document.getElementById("anatomy"),
   anatomyMode: document.getElementById("anatomyMode"),
@@ -88,6 +90,7 @@ function saveSettings() {
     showEyeInset: fields.showEyeInset.checked,
     showMovementChart: fields.showMovementChart.checked,
     showHeatmap: fields.showHeatmap.checked,
+    showBodyLanguage: fields.showBodyLanguage.checked,
     showGaze: fields.showGaze.checked,
     anatomy: fields.anatomy.checked,
     anatomyMode: fields.anatomyMode.value,
@@ -113,6 +116,7 @@ chrome.storage.sync.get(DEFAULTS, (stored) => {
   fields.showEyeInset.checked = cfg.showEyeInset;
   fields.showMovementChart.checked = cfg.showMovementChart;
   fields.showHeatmap.checked = cfg.showHeatmap;
+  fields.showBodyLanguage.checked = cfg.showBodyLanguage;
   fields.showGaze.checked = cfg.showGaze;
   fields.anatomy.checked = cfg.anatomy;
   fields.anatomyMode.value = cfg.anatomyMode;

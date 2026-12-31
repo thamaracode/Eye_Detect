@@ -28,6 +28,7 @@
     showEyeInset: true,
     showMovementChart: true,
     showHeatmap: false,
+    showBodyLanguage: true,
     anatomyEnabled: false,
     anatomyLayer: "reveal",
     anatomyOpacity: 0.95,
@@ -427,6 +428,8 @@
           st.lastReliableMs = nowMs;
         }
         st.blink = rf.blink ?? 0;
+        if (rf.expr) st.expr = rf.expr;
+        if (typeof rf.headRollDeg === "number") st.headRollDeg = rf.headRollDeg;
         st.tBbox = [x1, y1, x2, y2];
         st.tFcx = fcx;
         st.tFcy = fcy;
@@ -461,6 +464,8 @@
           eyeWeightL: rf.eyeWeightL ?? rf.visL ?? 1,
           eyeWeightR: rf.eyeWeightR ?? rf.visR ?? 1,
           blink: rf.blink ?? 0,
+          expr: rf.expr || null,
+          headRollDeg: rf.headRollDeg || 0,
           quality: rf.quality ?? 1,
           lastReliableMs: (rf.blink ?? 0) <= 0.55 && (rf.quality ?? 1) >= 0.22 ? nowMs : -Infinity,
           lastSeenMs: nowMs,
@@ -552,6 +557,8 @@
         eyeWeightL: st.eyeWeightL,
         eyeWeightR: st.eyeWeightR,
         blink: st.blink,
+        expr: st.expr || null,
+        headRollDeg: st.headRollDeg || 0,
         gazeValid: gazeIsFresh(st, performance.now()),
         quality: st.quality,
         faceCenter: [st.fcx, st.fcy],
@@ -874,6 +881,37 @@
       ctx.fillStyle = "#e8f6ff";
       ctx.fillText(badge, bx + 8, m + 15 * scale);
       ctx.restore();
+    }
+
+    // Live Multi-Modal Body Language & Behavioral Cue Card
+    if (settings.showBodyLanguage && typeof window !== "undefined" && window.GazeBodyLanguage && active.length) {
+      const nowSec = performance.now() / 1000;
+      const primary = active.find((f) => f.target?.isPerson) || active[0];
+      if (primary && primary.expr) {
+        const read = window.GazeBodyLanguage.analyze(primary, nowSec);
+        window.GazeBodyLanguage.prune(new Set(faces.map((f) => f.id)));
+        const m = Math.max(10, 12 * scale);
+        const cardW = Math.max(210, Math.min(w * 0.44, 295 * scale));
+        const cardH = Math.max(44, 50 * scale);
+        const x1 = m;
+        const y1 = Math.max(m, h - cardH - 42);
+        ctx.save();
+        ctx.fillStyle = "rgba(10, 14, 22, 0.80)";
+        ctx.strokeStyle = "rgba(248, 185, 70, 0.55)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(x1, y1, cardW, cardH, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = `600 ${Math.round(11 * scale)}px monospace`;
+        ctx.fillStyle = "#f8b946";
+        ctx.fillText(`P${primary.id} · ${read.state} (${read.confidence}%)`, x1 + 9, y1 + 18 * scale);
+        ctx.font = `${Math.round(9.5 * scale)}px monospace`;
+        ctx.fillStyle = "#cfe0f5";
+        const cueLine = `${read.cues.join(" · ")} · ${read.blinkBpm} bpm`;
+        ctx.fillText(cueLine.slice(0, 44), x1 + 9, y1 + 36 * scale);
+        ctx.restore();
+      }
     }
   }
 

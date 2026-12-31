@@ -494,10 +494,28 @@ async function handleFrame(msg) {
         const { gaze, visL, visR, quality, eyeWeightL, eyeWeightR } =
           estimateGaze3d(lms, mats[i], bss[i], w, h, msg.eyeSensitivity || 1);
         const categories = bss[i]?.categories || [];
-        const blink = categories.reduce((sum, category) =>
-          sum + ((category.categoryName === "eyeBlinkLeft" || category.categoryName === "eyeBlinkRight")
-            ? category.score * 0.5 : 0), 0);
-        faces.push({ lx, ly, rx, ry, x1, y1, x2, y2, gaze, visL, visR, blink, quality, eyeWeightL, eyeWeightR });
+        const bmap = {};
+        for (const c of categories) bmap[c.categoryName] = c.score;
+        const blink = 0.5 * ((bmap.eyeBlinkLeft || 0) + (bmap.eyeBlinkRight || 0));
+        const expr = {
+          smileL: bmap.mouthSmileLeft || 0,
+          smileR: bmap.mouthSmileRight || 0,
+          cheek: 0.5 * ((bmap.cheekSquintLeft || 0) + (bmap.cheekSquintRight || 0)),
+          browDown: 0.5 * ((bmap.browDownLeft || 0) + (bmap.browDownRight || 0)),
+          browInnerUp: bmap.browInnerUp || 0,
+          browOuterUp: 0.5 * ((bmap.browOuterUpLeft || 0) + (bmap.browOuterUpRight || 0)),
+          eyeWide: 0.5 * ((bmap.eyeWideLeft || 0) + (bmap.eyeWideRight || 0)),
+          lipPress: 0.5 * ((bmap.mouthPressLeft || 0) + (bmap.mouthPressRight || 0)),
+          frown: 0.5 * ((bmap.mouthFrownLeft || 0) + (bmap.mouthFrownRight || 0)),
+          sneer: 0.5 * ((bmap.noseSneerLeft || 0) + (bmap.noseSneerRight || 0)),
+          jawOpen: bmap.jawOpen || 0,
+        };
+        const dxEye = (lx - rx) * w;
+        const dyEye = (ly - ry) * h;
+        const headRollDeg = dxEye >= 0
+          ? Math.atan2(dyEye, Math.max(1, dxEye)) * (180 / Math.PI)
+          : Math.atan2(-dyEye, Math.max(1, -dxEye)) * (180 / Math.PI);
+        faces.push({ lx, ly, rx, ry, x1, y1, x2, y2, gaze, visL, visR, blink, quality, eyeWeightL, eyeWeightR, expr, headRollDeg });
       }
 
       bgPort.postMessage({
