@@ -13,12 +13,15 @@ import threading
 import uuid
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .conversation import analyze_conversation
+from .database import SessionStore
 from .gaze_engine import GazeConfig, ensure_model
+from .intelligence import compute_baseline_deviations
 from .object_detector import ensure_object_model
 from .video_processor import process_video
 from .youtube_service import (
@@ -47,9 +50,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory job registry
+# In-memory job registry + SQLite session store
 JOBS: Dict[str, Dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
+SESSION_STORE = SessionStore()
 
 
 @app.on_event("startup")
@@ -461,6 +465,63 @@ def serve_face_landmarker_model():
 def serve_object_detector_model():
     model_path = ensure_object_model()
     return FileResponse(model_path, media_type="application/octet-stream")
+
+
+@app.post("/api/intelligence/analyze")
+def analyze_multimodal_intelligence(payload: Dict[str, Any] = Body(...)):
+    """Run personal baseline deviation + conversation intelligence + A/B/C/D inconsistency research."""
+    turns = payload.get("transcript") or []
+    visual_events = payload.get("events") or []
+    baseline_res = compute_baseline_deviations(visual_events)
+    conv_res = analyze_conversation(turns, visual_deviations=baseline_res.get("deviations"))
+    return {
+        "baseline": baseline_res,
+        "conversation": conv_res,
+    }
+
+
+@app.post("/api/sessions")
+def save_intelligence_session(payload: Dict[str, Any] = Body(...)):
+    """Save an analyzed session to SQLite (strictly requires explicit consent=true)."""
+    if not payload.get("consent_given"):
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit user consent (consent_given: true) is required before saving session data.",
+        )
+    sid = str(payload.get("session_id") or uuid.uuid4().hex[:12])
+    saved = SESSION_STORE.save_session(
+        session_id=sid,
+        title=str(payload.get("title") or "Live Session"),
+        source=str(payload.get("source") or "webcam_live"),
+        duration_sec=float(payload.get("duration_sec") or 0.0),
+        consent_given=True,
+        summary=payload.get("summary") or {},
+        transcript=payload.get("transcript") or [],
+        findings=payload.get("findings") or [],
+        events=payload.get("events") or [],
+    )
+    return saved
+
+
+@app.get("/api/sessions")
+def list_saved_sessions():
+    return {"sessions": SESSION_STORE.list_sessions()}
+
+
+@app.get("/api/sessions/{session_id}")
+def get_saved_session(session_id: str):
+    session = SESSION_STORE.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
+
+
+@app.delete("/api/sessions/{session_id}")
+def delete_saved_session(session_id: str):
+    deleted = SESSION_STORE.delete_session(session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"deleted": True, "session_id": session_id}
 
 
 @app.get("/api/health")

@@ -95,6 +95,68 @@
           <p class="live-note">
             Planar 5-point calibration corrects screen-plane yaw/pitch bias &amp; scale. Object detection (80 COCO classes) locks onto laptops, phones, cups, TVs &amp; more.
           </p>
+
+          <!-- Conversation Intelligence, Live Microphone & Evidence Research Panel -->
+          <div class="intel-deck">
+            <div class="intel-toolbar">
+              <div class="file-meta">
+                <span class="badge-mono">CONVERSATION &amp; INTELLIGENCE</span>
+                <select id="micLangSelect" class="select-input mini-select" title="Speech recognition language">
+                  <option value="en-US" selected>English (en-US)</option>
+                  <option value="si-LK">Sinhala (si-LK)</option>
+                  <option value="en-GB">English UK (en-GB)</option>
+                </select>
+                <select id="speakerSelect" class="select-input mini-select" title="Active speaker label">
+                  <option value="Speaker A" selected>Speaker A</option>
+                  <option value="Speaker B">Speaker B</option>
+                </select>
+              </div>
+              <div class="header-actions">
+                <button type="button" id="startMicBtn" class="btn btn-primary btn-sm">🎤 Start Live Mic</button>
+                <button type="button" id="analyzeIntelBtn" class="btn btn-amber btn-sm">Analyze Behaviour &amp; Consistency</button>
+              </div>
+            </div>
+
+            <div class="intel-grid">
+              <div class="intel-box">
+                <div class="section-row">
+                  <h4>Live Transcript</h4>
+                  <span id="micStatusLabel" class="hint mono">Mic idle</span>
+                </div>
+                <div id="transcriptLog" class="transcript-log mono">Start Live Mic (or type a statement below) to record conversation turns…</div>
+                <div class="manual-turn-row">
+                  <input type="text" id="manualTurnInput" class="yt-url-input mini-turn-input" placeholder="Or type a spoken statement &amp; press Enter…" />
+                  <button type="button" id="addTurnBtn" class="btn btn-ghost btn-sm">Add</button>
+                </div>
+              </div>
+
+              <div class="intel-box">
+                <div class="section-row">
+                  <h4>Intelligence Findings (A / B / C / D)</h4>
+                  <span id="convStatsBadge" class="hint mono">0 turns · 0 WPM</span>
+                </div>
+                <div id="intelFindingsList" class="findings-list">
+                  <p class="hint">Click <strong>Analyze Behaviour &amp; Consistency</strong> to establish a personal baseline and inspect observable deviations or transcript inconsistencies with supporting quotes.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="consent-bar">
+              <label class="consent-check">
+                <input type="checkbox" id="sessionConsentCheck" />
+                <span>I confirm explicit consent from participants to save this local session to SQLite.</span>
+              </label>
+              <button type="button" id="saveSessionBtn" class="btn btn-ghost btn-sm" disabled>Save Session</button>
+            </div>
+
+            <div id="savedSessionsWrap" class="saved-sessions">
+              <div class="section-row">
+                <h4>Saved Local Sessions (SQLite)</h4>
+                <button type="button" id="refreshSessionsBtn" class="btn btn-ghost btn-sm">Refresh</button>
+              </div>
+              <div id="savedSessionsList" class="sessions-list"></div>
+            </div>
+          </div>
         </div>
 
         <!-- YouTube Input & Watch Panel -->

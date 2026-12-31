@@ -84,6 +84,20 @@ const liveBehaviorText = document.getElementById("liveBehaviorText");
 const liveBehaviorCues = document.getElementById("liveBehaviorCues");
 const bodyLangSubjects = document.getElementById("bodyLangSubjects");
 const bodyLangDisclaimer = document.getElementById("bodyLangDisclaimer");
+const micLangSelect = document.getElementById("micLangSelect");
+const speakerSelect = document.getElementById("speakerSelect");
+const startMicBtn = document.getElementById("startMicBtn");
+const analyzeIntelBtn = document.getElementById("analyzeIntelBtn");
+const micStatusLabel = document.getElementById("micStatusLabel");
+const transcriptLog = document.getElementById("transcriptLog");
+const manualTurnInput = document.getElementById("manualTurnInput");
+const addTurnBtn = document.getElementById("addTurnBtn");
+const convStatsBadge = document.getElementById("convStatsBadge");
+const intelFindingsList = document.getElementById("intelFindingsList");
+const sessionConsentCheck = document.getElementById("sessionConsentCheck");
+const saveSessionBtn = document.getElementById("saveSessionBtn");
+const refreshSessionsBtn = document.getElementById("refreshSessionsBtn");
+const savedSessionsList = document.getElementById("savedSessionsList");
 
 const statPeople = document.getElementById("statPeople");
 const statDetect = document.getElementById("statDetect");
@@ -396,6 +410,182 @@ exportLiveCsvBtn.addEventListener("click", () => {
   if (!webcamGpuPlayer) return;
   triggerDownload("gaze3d_webcam_session.csv", webcamGpuPlayer.exportSessionCsv(), "text/csv");
 });
+
+// --- Conversation Intelligence, Live Microphone & SQLite Sessions ---
+let speechRec = null;
+let micActive = false;
+let sessionStartMs = Date.now();
+let transcriptTurns = [];
+let latestIntelResult = null;
+
+function renderTranscript() {
+  if (!transcriptTurns.length) {
+    transcriptLog.textContent = "Start Live Mic (or type a statement below) to record conversation turns…";
+    return;
+  }
+  transcriptLog.innerHTML = transcriptTurns
+    .map((t) => `<div><span style="color:var(--gold)">[${t.start_sec.toFixed(1)}s ${t.speaker}]</span> ${t.text}</div>`)
+    .join("");
+  transcriptLog.scrollTop = transcriptLog.scrollHeight;
+}
+
+function appendTurn(text) {
+  const clean = (text || "").trim();
+  if (!clean) return;
+  const nowSec = Math.max(0, (Date.now() - sessionStartMs) / 1000);
+  const estDur = Math.max(0.8, clean.split(/\s+/).length * 0.35);
+  transcriptTurns.push({
+    speaker: speakerSelect.value || "Speaker A",
+    text: clean,
+    start_sec: Number(Math.max(0, nowSec - estDur).toFixed(2)),
+    end_sec: Number(nowSec.toFixed(2)),
+    language: micLangSelect.value,
+  });
+  renderTranscript();
+}
+
+addTurnBtn.addEventListener("click", () => {
+  appendTurn(manualTurnInput.value);
+  manualTurnInput.value = "";
+});
+manualTurnInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    appendTurn(manualTurnInput.value);
+    manualTurnInput.value = "";
+  }
+});
+
+startMicBtn.addEventListener("click", () => {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    showError("Live browser Speech Recognition requires Chrome or Edge. You can still type transcript turns manually below.");
+    return;
+  }
+  if (micActive && speechRec) {
+    micActive = false;
+    speechRec.stop();
+    startMicBtn.textContent = "🎤 Start Live Mic";
+    micStatusLabel.textContent = "Mic stopped";
+    return;
+  }
+  if (!transcriptTurns.length) sessionStartMs = Date.now();
+  speechRec = new SpeechRecognition();
+  speechRec.lang = micLangSelect.value || "en-US";
+  speechRec.continuous = true;
+  speechRec.interimResults = false;
+  speechRec.onresult = (ev) => {
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      if (ev.results[i].isFinal) {
+        appendTurn(ev.results[i][0].transcript);
+      }
+    }
+  };
+  speechRec.onerror = (ev) => {
+    micStatusLabel.textContent = `Mic: ${ev.error}`;
+  };
+  speechRec.onend = () => {
+    if (micActive) {
+      try { speechRec.start(); } catch {}
+    }
+  };
+  micActive = true;
+  speechRec.start();
+  startMicBtn.textContent = "⏹ Stop Live Mic";
+  micStatusLabel.textContent = `Listening (${speechRec.lang})…`;
+});
+
+analyzeIntelBtn.addEventListener("click", async () => {
+  hideError();
+  const events = webcamGpuPlayer ? webcamGpuPlayer.exportSessionJson("webcam_live").events : [];
+  try {
+    const res = await fetch("/api/intelligence/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transcript: transcriptTurns, events }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Intelligence analysis failed.");
+    latestIntelResult = data;
+    const m = data.conversation?.metrics || {};
+    convStatsBadge.textContent = `${m.total_turns || 0} turns · ${m.avg_wpm || 0} WPM · ${m.questions_count || 0} Qs · ${m.long_pauses_count || 0} pauses`;
+    const findings = data.conversation?.findings || [];
+    intelFindingsList.innerHTML = findings
+      .map((f) => {
+        const quotes = (f.evidence || [])
+          .map((e) => `<div class="mono" style="font-size:0.7rem;color:var(--muted);margin-top:3px">[${e.t_sec}s] "${e.quote}"</div>`)
+          .join("");
+        return `<div class="finding-item cat-${f.category}"><strong>[${f.category}] ${f.category_label}</strong><div style="margin-top:3px">${f.summary}</div>${quotes}</div>`;
+      })
+      .join("");
+  } catch (err) {
+    showError(err.message || "Failed to analyze conversation intelligence.");
+  }
+});
+
+sessionConsentCheck.addEventListener("change", () => {
+  saveSessionBtn.disabled = !sessionConsentCheck.checked;
+});
+
+async function loadSavedSessions() {
+  try {
+    const res = await fetch("/api/sessions");
+    const data = await res.json();
+    const list = data.sessions || [];
+    if (!list.length) {
+      savedSessionsList.innerHTML = `<span class="hint">No saved sessions yet.</span>`;
+      return;
+    }
+    savedSessionsList.innerHTML = list
+      .map((s) => `
+        <div class="session-row">
+          <div>
+            <strong>${s.title}</strong>
+            <span class="mono hint"> · ${s.transcript_turns} turns · ${s.findings_count} findings · ${s.duration_sec}s</span>
+          </div>
+          <button type="button" class="btn btn-danger btn-sm del-sess-btn" data-id="${s.session_id}">Delete</button>
+        </div>
+      `)
+      .join("");
+    savedSessionsList.querySelectorAll(".del-sess-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await fetch(`/api/sessions/${btn.dataset.id}`, { method: "DELETE" });
+        loadSavedSessions();
+      });
+    });
+  } catch {}
+}
+
+saveSessionBtn.addEventListener("click", async () => {
+  if (!sessionConsentCheck.checked) return;
+  const liveExport = webcamGpuPlayer ? webcamGpuPlayer.exportSessionJson("webcam_live") : { events: [], summary: {} };
+  const dur = transcriptTurns.length ? transcriptTurns[transcriptTurns.length - 1].end_sec : 0;
+  try {
+    const res = await fetch("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: `Live Session ${new Date().toLocaleTimeString()}`,
+        source: "webcam_mic_live",
+        duration_sec: dur,
+        consent_given: true,
+        summary: { ...(liveExport.summary || {}), conversation: latestIntelResult?.conversation?.metrics || {} },
+        transcript: transcriptTurns,
+        findings: latestIntelResult?.conversation?.findings || [],
+        events: liveExport.events || [],
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Failed to save session.");
+    }
+    loadSavedSessions();
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
+refreshSessionsBtn.addEventListener("click", loadSavedSessions);
+loadSavedSessions();
 
 function bindSlider(input, labelId, fmt) {
   const label = document.getElementById(labelId);
