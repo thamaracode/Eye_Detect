@@ -13,6 +13,9 @@ bin/
 models/*.task
 models/*.tflite
 
+# Rust build artifacts
+rust-backend/target/
+
 # OS & editor files
 .DS_Store
 Thumbs.db
