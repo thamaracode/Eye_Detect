@@ -7,6 +7,7 @@ full session listing, inspection, and permanent deletion.
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -31,7 +32,7 @@ class SessionStore:
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -66,7 +67,7 @@ class SessionStore:
             raise ValueError("Explicit user consent is required before saving a session.")
 
         created_at = time.time()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO sessions (
@@ -101,7 +102,7 @@ class SessionStore:
         }
 
     def list_sessions(self, limit: int = 50) -> List[Dict[str, Any]]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
                 SELECT session_id, title, source, created_at, duration_sec,
@@ -133,7 +134,7 @@ class SessionStore:
         return out
 
     def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             r = conn.execute(
                 "SELECT * FROM sessions WHERE session_id = ?",
                 (session_id,),
@@ -154,7 +155,7 @@ class SessionStore:
         }
 
     def delete_session(self, session_id: str) -> bool:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             cur = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             conn.commit()
             return cur.rowcount > 0
