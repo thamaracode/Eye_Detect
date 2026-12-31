@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GAZE 3D — Live Camera View</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #07090f;
+      --panel: rgba(13, 18, 30, 0.82);
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #eef3fb;
+      --muted: #93a4bd;
+      --cyan: #46cdf5;
+      --violet: #c4b5fd;
+      --gold: #f8b946;
+      --rose: #fb7185;
+      --green: #34d399;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    .stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 35%, #111829 0%, #05070c 80%);
+    }
+    .cam-wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .mirrored video, .mirrored canvas {
+      transform: scaleX(-1);
+    }
+    canvas {
+      pointer-events: none;
+    }
+
+    /* Top Header Bar */
+    .top-hud {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      pointer-events: none;
+    }
+    .top-hud > * { pointer-events: auto; }
+    .brand-pill {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--panel);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    }
+    .live-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 10px var(--green);
+      animation: pulse 1.8s infinite;
+    }
+    .live-dot.off {
+      background: #64748b;
+      box-shadow: none;
+      animation: none;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .brand-title {
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.04em;
+    }
+    .brand-title span { color: var(--cyan); }
+    .status-mono {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      color: var(--muted);
+      padding-left: 8px;
+      border-left: 1px solid var(--border);
+    }
+
+    .right-tools {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .select-cam {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 12px;
+      font-size: 12px;
+      backdrop-filter: blur(12px);
+      outline: none;
+      max-width: 210px;
+    }
+    .link-btn {
+      text-decoration: none;
+      color: var(--text);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      backdrop-filter: blur(12px);
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .link-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.3);
+    }
+
+    /* Bottom Floating Interactive Dock */
+    .dock {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 25;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: 999px;
+      background: var(--panel);
+      backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+      max-width: calc(100vw - 24px);
+    }
+    .pill-btn {
+      cursor: pointer;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+      padding: 7px 13px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--text);
+      transition: all 140ms ease;
+      white-space: nowrap;
+    }
+    .pill-btn:hover { background: rgba(255, 255, 255, 0.16); }
+    .pill-btn.active-cyan { background: var(--cyan); color: #051018; border-color: var(--cyan); }
+    .pill-btn.active-violet { background: var(--violet); color: #120b24; border-color: var(--violet); }
+    .pill-btn.active-gold { background: var(--gold); color: #1b1203; border-color: var(--gold); }
+    .pill-btn.active-rose { background: var(--rose); color: #1f060c; border-color: var(--rose); }
+    .pill-btn.active-green { background: var(--green); color: #041811; border-color: var(--green); }
+    .dock-sep {
+      width: 1px;
+      height: 20px;
+      background: var(--border);
+      margin: 0 2px;
+    }
+
+    /* Center Start Prompt (if permission needed or stopped) */
+    .start-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 15;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: rgba(7, 9, 15, 0.72);
+      backdrop-filter: blur(8px);
+      text-align: center;
+      padding: 20px;
+    }
+    .start-overlay.hidden { display: none; }
+    .start-cta {
+      cursor: pointer;
+      border: none;
+      border-radius: 999px;
+      padding: 13px 26px;
+      font-size: 14px;
+      font-weight: 700;
+      background: linear-gradient(135deg, #46cdf5, #a78bfa);
+      color: #07090f;
+      box-shadow: 0 8px 30px rgba(70, 205, 245, 0.35);
+      transition: transform 140ms ease;
+    }
+    .start-cta:hover { transform: scale(1.03); }
+    .start-sub {
+      color: var(--muted);
+      font-size: 13px;
+      max-width: 440px;
+      line-height: 1.5;
+    }
+    .err-msg {
+      color: #fca5a5;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 12px;
+      max-width: 480px;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage" class="stage">
+    <div id="camWrap" class="cam-wrap">
+      <video id="camVideo" autoplay muted playsinline></video>
+      <canvas id="camCanvas"></canvas>
+    </div>
+
+    <div class="top-hud">
+      <div class="brand-pill">
+        <span id="liveDot" class="live-dot off"></span>
+        <span class="brand-title">GAZE<span>3D</span> · LIVE CAMERA</span>
+        <span id="statusText" class="status-mono">Initializing camera…</span>
+      </div>
+      <div class="right-tools">
+        <select id="cameraSelect" class="select-cam" title="Select camera"></select>
+        <a href="/" class="link-btn">← Full Studio</a>
+      </div>
+    </div>
+
+    <div id="startOverlay" class="start-overlay">
+      <button id="startBtn" type="button" class="start-cta">📷 Start Live Camera</button>
+      <p class="start-sub">Real-time 3D Eye Gaze, Full Radiographic X-Ray Skeleton, Object Lock-On &amp; Live Heatmap — running locally on WebGL GPU.</p>
+      <p id="errMsg" class="err-msg"></p>
+    </div>
+
+    <div class="dock">
+      <button id="btnToggleCam" type="button" class="pill-btn active-green">● CAM ON</button>
+      <div class="dock-sep"></div>
+      <button id="btnGaze" type="button" class="pill-btn active-cyan">GAZE</button>
+      <button id="btnStyle" type="button" class="pill-btn">STYLE: ASTRA</button>
+      <button id="btnXray" type="button" class="pill-btn">X-RAY</button>
+      <button id="btnObjects" type="button" class="pill-btn active-gold">OBJECTS</button>
+      <button id="btnHeatmap" type="button" class="pill-btn">HEATMAP</button>
+      <button id="btnHud" type="button" class="pill-btn active-cyan">HUD</button>
+      <div class="dock-sep"></div>
+      <button id="btnMirror" type="button" class="pill-btn">MIRROR</button>
+      <button id="btnSnap" type="button" class="pill-btn">📷 SNAP</button>
+      <button id="btnFs" type="button" class="pill-btn">⛶ FULL</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import { LocalGpuGazePlayer } from "./live_tracker.js";
+
+    const camWrap = document.getElementById("camWrap");
+    const camVideo = document.getElementById("camVideo");
+    const camCanvas = document.getElementById("camCanvas");
+    const liveDot = document.getElementById("liveDot");
+    const statusText = document.getElementById("statusText");
+    const cameraSelect = document.getElementById("cameraSelect");
+    const startOverlay = document.getElementById("startOverlay");
+    const startBtn = document.getElementById("startBtn");
+    const errMsg = document.getElementById("errMsg");
+
+    const btnToggleCam = document.getElementById("btnToggleCam");
+    const btnGaze = document.getElementById("btnGaze");
+    const btnStyle = document.getElementById("btnStyle");
+    const btnXray = document.getElementById("btnXray");
+    const btnObjects = document.getElementById("btnObjects");
+    const btnHeatmap = document.getElementById("btnHeatmap");
+    const btnHud = document.getElementById("btnHud");
+    const btnMirror = document.getElementById("btnMirror");
+    const btnSnap = document.getElementById("btnSnap");
+    const btnFs = document.getElementById("btnFs");
+
+    const STYLES = ["astra", "straight", "cone"];
+    const state = {
+      beamStyle: "astra",
+      maxFaces: 6,
+      smoothing: 0.45,
+      eyeSensitivity: 1.2,
+      glowIntensity: 0.95,
+      showGaze: true,
+      showAllFaces: true,
+      showEyeInset: true,
+      showHud: true,
+      showDepthRings: true,
+      showReticle: true,
+      enableObjects: true,
+      showHeatmap: false,
+      showXray: false,
+      mirror: false,
+    };
+
+    let stream = null;
+    let player = null;
+
+    function syncButtons() {
+      btnToggleCam.textContent = stream ? "● CAM ON" : "○ CAM OFF";
+      btnToggleCam.className = "pill-btn " + (stream ? "active-green" : "");
+      btnGaze.className = "pill-btn " + (state.showGaze ? "active-cyan" : "");
+      btnStyle.textContent = "STYLE: " + state.beamStyle.toUpperCase();
+      btnXray.className = "pill-btn " + (state.showXray ? "active-violet" : "");
+      btnObjects.className = "pill-btn " + (state.enableObjects ? "active-gold" : "");
+      btnHeatmap.className = "pill-btn " + (state.showHeatmap ? "active-rose" : "");
+      btnHud.className = "pill-btn " + (state.showHud ? "active-cyan" : "");
+      btnMirror.className = "pill-btn " + (state.mirror ? "active-cyan" : "");
+      camWrap.classList.toggle("mirrored", state.mirror);
+      liveDot.classList.toggle("off", !stream);
+    }
+
+    async function refreshCameras() {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter((d) => d.kind === "videoinput");
+      const current = cameraSelect.value;
+      cameraSelect.innerHTML = "";
+      cams.forEach((c, idx) => {
+        const opt = document.createElement("option");
+        opt.value = c.deviceId;
+        opt.textContent = c.label || `Camera ${idx + 1}`;
+        cameraSelect.appendChild(opt);
+      });
+      if (current && cams.some((c) => c.deviceId === current)) {
+        cameraSelect.value = current;
+      }
+    }
+
+    function stopCamera() {
+      if (player) player.stop();
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+      }
+      camVideo.srcObject = null;
+      startOverlay.classList.remove("hidden");
+      statusText.textContent = "Camera stopped";
+      syncButtons();
+    }
+
+    async function startCamera(deviceId) {
+      errMsg.textContent = "";
+      stopCamera();
+      statusText.textContent = "Requesting camera access…";
+      try {
+        const videoConstraints = {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "user" }),
+        };
+        stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+        camVideo.srcObject = stream;
+        await camVideo.play();
+        startOverlay.classList.add("hidden");
+        await refreshCameras();
+        const activeTrack = stream.getVideoTracks()[0];
+        const activeId = activeTrack?.getSettings?.().deviceId;
+        if (activeId) cameraSelect.value = activeId;
+
+        if (!player) {
+          player = new LocalGpuGazePlayer(
+            camVideo,
+            camCanvas,
+            () => ({ ...state }),
+            (msg) => { statusText.textContent = msg; }
+          );
+        }
+        await player.start();
+        statusText.textContent = "LIVE · GPU Tracking Active";
+        syncButtons();
+      } catch (err) {
+        errMsg.textContent = `Camera error: ${err?.message || err}`;
+        statusText.textContent = "Camera unavailable";
+        startOverlay.classList.remove("hidden");
+        syncButtons();
+      }
+    }
+
+    startBtn.addEventListener("click", () => startCamera(cameraSelect.value || undefined));
+    cameraSelect.addEventListener("change", () => {
+      if (stream) startCamera(cameraSelect.value);
+    });
+    btnToggleCam.addEventListener("click", () => {
+      if (stream) stopCamera();
+      else startCamera(cameraSelect.value || undefined);
+    });
+    btnGaze.addEventListener("click", () => { state.showGaze = !state.showGaze; syncButtons(); });
+    btnStyle.addEventListener("click", () => {
+      const idx = (STYLES.indexOf(state.beamStyle) + 1) % STYLES.length;
+      state.beamStyle = STYLES[idx];
+      syncButtons();
+    });
+    btnXray.addEventListener("click", () => { state.showXray = !state.showXray; syncButtons(); });
+    btnObjects.addEventListener("click", () => { state.enableObjects = !state.enableObjects; syncButtons(); });
+    btnHeatmap.addEventListener("click", () => {
+      state.showHeatmap = !state.showHeatmap;
+      if (!state.showHeatmap && player) player.clearHeatmap();
+      syncButtons();
+    });
+    btnHud.addEventListener("click", () => {
+      state.showHud = !state.showHud;
+      state.showEyeInset = state.showHud;
+      syncButtons();
+    });
+    btnMirror.addEventListener("click", () => { state.mirror = !state.mirror; syncButtons(); });
+    btnSnap.addEventListener("click", () => {
+      if (!stream || !camVideo.videoWidth) return;
+      const out = document.createElement("canvas");
+      out.width = camVideo.videoWidth;
+      out.height = camVideo.videoHeight;
+      const octx = out.getContext("2d");
+      if (state.mirror) {
+        octx.translate(out.width, 0);
+        octx.scale(-1, 1);
+      }
+      octx.drawImage(camVideo, 0, 0, out.width, out.height);
+      octx.drawImage(camCanvas, 0, 0, out.width, out.height);
+      const a = document.createElement("a");
+      a.download = `gaze3d_live_${Date.now()}.png`;
+      a.href = out.toDataURL("image/png");
+      a.click();
+    });
+    btnFs.addEventListener("click", () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+      else document.exitFullscreen?.().catch(() => {});
+    });
+
+    syncButtons();
+    // Auto-start camera immediately on load
+    startCamera();
+  </script>
+</body>
+</html>

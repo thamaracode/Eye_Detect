@@ -293,8 +293,8 @@ export class LocalGpuGazePlayer {
       this.canvas.height = this.video.videoHeight;
     }
 
-    if (this.video.currentTime === this.lastVideoTime) return;
-    if (this.lastVideoTime >= 0 && (this.video.currentTime < this.lastVideoTime ||
+    if (!this.video.srcObject && this.video.currentTime === this.lastVideoTime) return;
+    if (!this.video.srcObject && this.lastVideoTime >= 0 && (this.video.currentTime < this.lastVideoTime ||
         this.video.currentTime - this.lastVideoTime > 0.5)) {
       this.tracks.clear();
       this.lastObjects = [];
@@ -799,6 +799,8 @@ export class LocalGpuGazePlayer {
       ctx.fillText(label, x1 + 4, ty);
       ctx.restore();
     }
+
+    if (cfg.showGaze === false) return;
 
     const active = cfg.showAllFaces
       ? faces

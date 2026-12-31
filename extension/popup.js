@@ -27,6 +27,9 @@ const DEFAULTS = {
 const statusBar = document.getElementById("statusBar");
 const anatomyStatus = document.getElementById("anatomyStatus");
 
+document.getElementById("openLiveCamera").addEventListener("click", () => {
+  chrome.tabs.create({ url: "http://127.0.0.1:8085/live_camera.html" });
+});
 document.getElementById("openStudio").addEventListener("click", () => {
   chrome.tabs.create({ url: chrome.runtime.getURL("studio.html") });
 });
