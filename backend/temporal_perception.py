@@ -65,8 +65,8 @@ class PersistentPersonTracker:
             if dt > self.max_occlusion_sec:
                 del self._tracks[pid]
                 continue
-            # Dampen velocity during occlusion so coasted prediction doesn't drift off-screen
-            damp = math.exp(-dt * 1.4)
+            # Only dampen velocity during extended occlusion so active motion predicts accurately
+            damp = math.exp(-max(0.0, dt - 0.4) * 0.6) if tr.occluded else 1.0
             px = tr.cx + tr.vx * dt * damp
             py = tr.cy + tr.vy * dt * damp
             predicted[pid] = (px, py, tr.scale)
@@ -140,10 +140,10 @@ class PersistentPersonTracker:
                 pid, recovered = assignments[idx]
                 tr = self._tracks[pid]
                 dt = max(1e-3, timestamp - tr.last_seen_ts)
-                # Exponentially smoothed velocity update
+                # Initialize velocity directly on 2nd hit, then smooth exponentially
                 inst_vx = (dx - tr.cx) / dt
                 inst_vy = (dy - tr.cy) / dt
-                alpha_v = 0.35 if not recovered else 0.15
+                alpha_v = 1.0 if tr.hits == 1 else (0.45 if not recovered else 0.25)
                 tr.vx = tr.vx * (1.0 - alpha_v) + inst_vx * alpha_v
                 tr.vy = tr.vy * (1.0 - alpha_v) + inst_vy * alpha_v
                 tr.cx = dx
