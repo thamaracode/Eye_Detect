@@ -13,7 +13,20 @@ from __future__ import annotations
 import importlib.util
 import os
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+
+def has_speech_energy(pcm_int16: bytes, rms_threshold: float = 0.012) -> Tuple[bool, float]:
+    """Fast zero-dependency CPU VAD pre-filter (drops pure silence before Whisper)."""
+    if not pcm_int16 or len(pcm_int16) < 4:
+        return False, 0.0
+    samples = np.frombuffer(pcm_int16, dtype=np.int16).astype(np.float32) / 32768.0
+    if samples.size == 0:
+        return False, 0.0
+    rms = float(np.sqrt(np.mean(samples * samples)))
+    return rms >= rms_threshold, round(rms, 4)
 
 
 class LocalAudioEngine:
@@ -73,6 +86,7 @@ class LocalAudioEngine:
                 language=language or None,
                 word_timestamps=True,
                 vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 450},
             )
             detected_lang = getattr(info, "language", language or "unknown")
             for seg in segments:

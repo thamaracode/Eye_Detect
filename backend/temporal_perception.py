@@ -20,6 +20,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
 
 @dataclass
 class _KalmanTrack:
@@ -74,31 +77,52 @@ class PersistentPersonTracker:
         matched_tracks: set[str] = set()
         assignments: Dict[int, Tuple[str, bool]] = {}
 
+        def _bbox_iou(a: Optional[List[float]], b: Optional[List[float]]) -> float:
+            if not a or not b or len(a) < 4 or len(b) < 4:
+                return -1.0
+            ix1 = max(a[0], b[0])
+            iy1 = max(a[1], b[1])
+            ix2 = min(a[2], b[2])
+            iy2 = min(a[3], b[3])
+            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+            area_a = max(1e-5, (a[2] - a[0]) * (a[3] - a[1]))
+            area_b = max(1e-5, (b[2] - b[0]) * (b[3] - b[1]))
+            return inter / max(1e-5, area_a + area_b - inter)
+
         def _associate(det_group: List[Tuple[int, Dict[str, Any]]], gate_mult: float) -> None:
-            pairs: List[Tuple[float, int, str]] = []
-            for idx, d in det_group:
+            avail_pids = [pid for pid in predicted.keys() if pid not in matched_tracks]
+            if not det_group or not avail_pids:
+                return
+            INF = 1e6
+            cost_mat = np.full((len(det_group), len(avail_pids)), INF, dtype=np.float64)
+            for r_i, (_det_idx, d) in enumerate(det_group):
                 dx = float(d["cx"])
                 dy = float(d["cy"])
                 ds = max(20.0, float(d.get("scale", 100.0)))
-                for pid, (px, py, ps) in predicted.items():
-                    if pid in matched_tracks:
-                        continue
+                d_box = d.get("bbox")
+                for c_i, pid in enumerate(avail_pids):
+                    px, py, ps = predicted[pid]
                     dist = math.hypot(dx - px, dy - py)
                     size_ratio = max(ds, ps) / max(1.0, min(ds, ps))
                     max_dist = max(ps, ds) * gate_mult
                     if dist <= max_dist and size_ratio <= 2.4:
-                        cost = (dist / max(1.0, ps)) + 0.35 * abs(math.log(size_ratio))
-                        pairs.append((cost, idx, pid))
-            pairs.sort(key=lambda x: x[0])
-            used_dets: set[int] = set()
-            for _cost, idx, pid in pairs:
-                if idx in used_dets or pid in matched_tracks:
+                        norm_dist = dist / max(1.0, ps)
+                        p_box = [px - ps * 0.5, py - ps * 0.5, px + ps * 0.5, py + ps * 0.5]
+                        iou = _bbox_iou(d_box, p_box)
+                        if iou >= 0.0:
+                            cost_mat[r_i, c_i] = 0.50 * (1.0 - iou) + 0.40 * norm_dist + 0.15 * abs(math.log(size_ratio))
+                        else:
+                            cost_mat[r_i, c_i] = norm_dist + 0.35 * abs(math.log(size_ratio))
+
+            # Globally optimal Hungarian assignment (ByteTrack pattern via scipy)
+            row_ind, col_ind = linear_sum_assignment(cost_mat)
+            for r_i, c_i in zip(row_ind, col_ind):
+                if cost_mat[r_i, c_i] >= INF * 0.5:
                     continue
-                used_dets.add(idx)
+                det_idx = det_group[r_i][0]
+                pid = avail_pids[c_i]
                 matched_tracks.add(pid)
-                tr = self._tracks[pid]
-                was_occluded = tr.occluded
-                assignments[idx] = (pid, was_occluded)
+                assignments[det_idx] = (pid, self._tracks[pid].occluded)
 
         # Stage 1: High-confidence detections (tighter gate)
         _associate(high_dets, gate_mult=2.4)

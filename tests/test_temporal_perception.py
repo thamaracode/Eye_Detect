@@ -28,6 +28,37 @@ class TemporalPerceptionTests(unittest.TestCase):
         self.assertTrue(r_back[0]["recovered"])
         self.assertEqual(tracker.total_recoveries, 1)
 
+    def test_hungarian_assignment_prevents_swap_on_crossing_paths(self):
+        tracker = PersistentPersonTracker(max_occlusion_sec=5.0)
+        # Person A starts left moving right; Person B starts right moving left
+        r0 = tracker.update(
+            [
+                {"cx": 100, "cy": 200, "scale": 90, "confidence": 0.95},
+                {"cx": 300, "cy": 200, "scale": 90, "confidence": 0.95},
+            ],
+            timestamp=0.0,
+        )
+        id_a, id_b = r0[0]["person_id"], r0[1]["person_id"]
+        # Step forward so Kalman learns opposite velocities (+100 px/s vs -100 px/s)
+        tracker.update(
+            [
+                {"cx": 150, "cy": 200, "scale": 90, "confidence": 0.95},
+                {"cx": 250, "cy": 200, "scale": 90, "confidence": 0.95},
+            ],
+            timestamp=0.5,
+        )
+        # After crossing: A is now at 255, B is now at 145
+        r_cross = tracker.update(
+            [
+                {"cx": 145, "cy": 200, "scale": 90, "confidence": 0.95},
+                {"cx": 255, "cy": 200, "scale": 90, "confidence": 0.95},
+            ],
+            timestamp=1.5,
+        )
+        by_x = {int(d["cx"]): d["person_id"] for d in r_cross}
+        self.assertEqual(by_x[255], id_a)
+        self.assertEqual(by_x[145], id_b)
+
     def test_ivt_gaze_dynamics_separates_fixations_and_saccades(self):
         gd = GazeDynamicsAnalyzer(fixation_vel_deg_s=30.0, saccade_vel_deg_s=100.0, min_fixation_sec=0.18)
         gd.update("person_01", 0.0, 0.0, timestamp=0.0, target="laptop")
